@@ -504,6 +504,11 @@ must not regress:
   cup's `scores` rows in the same transaction as the `in_progress → cancelled`
   UPDATE (only when that UPDATE hit a row). Only completed cups and the live
   cup carry scores. A cancelled cup keeps its `cup_players` roster rows.
+- **`has_line` is authoritative on write (#79):** `create_cup`, `update_cup`
+  and `cup_session_submit` call `zero_lines_for_lineless_players` next to
+  `zero_lines_if_lineless`, so a submitted `lines[]` value for a player whose
+  `players.has_line` is 0 is stored as 0 (the forms only render line inputs for
+  `has_line` players).
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also

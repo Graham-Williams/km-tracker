@@ -227,3 +227,64 @@ def test_soft_deleted_in_progress_cup_does_not_wedge_the_slot(client):
     new_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
     assert new_id != cup_id
     assert client.get(f"/cup-session/{new_id}").status_code == 200
+
+
+# --- #79: crafted lines[] for a has_line=0 player ----------------------------
+
+
+def _scores_by_player(cup_id):
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT player_id, score, line, line_score FROM scores WHERE cup_id = ?",
+        (cup_id,),
+    ).fetchall()
+    conn.close()
+    return {r["player_id"]: (r["score"], r["line"], r["line_score"]) for r in rows}
+
+
+def _cup_form(lines, scores=("10", "20")):
+    return {
+        "date": "2026-03-15T20:00",
+        "notes": "",
+        "tz_offset": "",
+        "player_ids[]": ["1", "2"],
+        "scores[]": list(scores),
+        "lines[]": list(lines),
+    }
+
+
+def _lineless_and_lined_players(client):
+    create_player(client, "Toad")  # has_line = 0
+    create_player(client, "Mario", has_line=True)
+
+
+def test_create_cup_ignores_a_line_for_a_lineless_player(client):
+    _lineless_and_lined_players(client)
+
+    client.post("/cups", data=_cup_form(["777", "5"]))
+
+    rows = _scores_by_player(1)
+    assert rows[1] == (10, 0, 10)
+    assert rows[2] == (20, 5, 25)  # a has_line player keeps the submitted line
+
+
+def test_edit_cup_ignores_a_line_for_a_lineless_player(client):
+    _lineless_and_lined_players(client)
+    client.post("/cups", data=_cup_form(["0", "5"]))
+
+    client.post("/cups/1/edit", data=_cup_form(["777", "5"], scores=("11", "20")))
+
+    rows = _scores_by_player(1)
+    assert rows[1] == (11, 0, 11)
+    assert rows[2] == (20, 5, 25)
+
+
+def test_session_completion_ignores_a_line_for_a_lineless_player(client):
+    _lineless_and_lined_players(client)
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
+
+    client.post("/cup-session/1/complete", data=_cup_form(["777", "5"]))
+
+    rows = _scores_by_player(1)
+    assert rows[1] == (10, 0, 10)
+    assert rows[2] == (20, 5, 25)

@@ -1184,6 +1184,11 @@ def create_cup():
         flash("A cup must have at least one player with a score.")
         return redirect(url_for("new_cup"))
 
+    conn = get_connection()
+    try:
+        zero_lines_for_lineless_players(conn, scores_data)
+    finally:
+        conn.close()
     for s in scores_data:
         s["line_score"] = s["score"] + s["line"]
     lines_by_id = {s["player_id"]: s["line"] for s in scores_data}
@@ -1351,6 +1356,7 @@ def update_cup(cup_id):
         # Switch (mk8dx) cups are lineless — drop any submitted line (incl. from
         # the add-player path) before validation or storage.
         zero_lines_if_lineless(conn, cup_id, scores_data)
+        zero_lines_for_lineless_players(conn, scores_data)
         for s in scores_data:
             s["line_score"] = s["score"] + s["line"]
         lines_by_id = {s["player_id"]: s["line"] for s in scores_data}
@@ -1803,6 +1809,29 @@ def zero_lines_if_lineless(conn, cup_id, scores_data):
     for s in scores_data:
         s["line"] = 0
         s["line_score"] = s["score"]
+
+
+def zero_lines_for_lineless_players(conn, scores_data):
+    """Force line = 0 for every player whose players.has_line is 0 (#79).
+
+    The forms render a line input only for has_line players, so a line for
+    anyone else is a crafted POST. The player's flag is authoritative, the same
+    way zero_lines_if_lineless makes the cup's edition authoritative. Runs
+    before line_score is computed.
+    """
+    if not scores_data:
+        return
+    ids = [s["player_id"] for s in scores_data]
+    placeholders = ",".join("?" * len(ids))
+    lined = {
+        r["id"]
+        for r in conn.execute(
+            f"SELECT id FROM players WHERE has_line = 1 AND id IN ({placeholders})", ids
+        ).fetchall()
+    }
+    for s in scores_data:
+        if s["player_id"] not in lined:
+            s["line"] = 0
 
 
 def apply_line_adjustments(conn, cup_id, scores_data):
@@ -2908,6 +2937,7 @@ def cup_session_submit(cup_id):
     # Switch (mk8dx) cups are lineless — drop any submitted line before it can
     # reach validation or storage.
     zero_lines_if_lineless(conn, cup_id, scores_data)
+    zero_lines_for_lineless_players(conn, scores_data)
     for s in scores_data:
         s["line_score"] = s["score"] + s["line"]
     lines_by_id = {s["player_id"]: s["line"] for s in scores_data}
