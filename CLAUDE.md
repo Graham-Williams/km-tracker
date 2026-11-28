@@ -470,6 +470,16 @@ is generated in-process and the JWKS fetch is monkeypatched):
     required"}` for a wrong content type, malformed JSON, a non-object body
     (`"x"`, `5`, `true`, `[1]`, `null`) and a deeply nested body that makes the
     stdlib parser raise `RecursionError`. New JSON endpoints should use it.
+  - **Player names (#87):** `clean_player_name()` (player create and edit)
+    drops control characters and U+2028/U+2029 (keeping format characters, so
+    emoji ZWJ sequences survive), trims, and rejects an empty result or one
+    over `MAX_PLAYER_NAME_LENGTH` (30, matching the forms' `maxlength`) with a
+    flash. The cup forms embed names in inline JS as `{{ p.name|tojson }}`,
+    never `"{{ p.name }}"` (HTML escaping doesn't stop a newline or U+2028
+    ending the string), and the "Add a player" rows set the name with
+    `textContent`, never `innerHTML`: with `tojson` the JS string holds the
+    raw name. Covered by `test_player_name_with_line_breaks_keeps_the_inline_js_valid`
+    and the e2e `test_hostile_player_name_keeps_the_cup_forms_working`.
   - **Line bounds + the overflow handler (#89):** a line is bounded to
     ±`MAX_LINE` (999) on `POST /players/<id>/edit` and in `lines[]`
     (`parse_scores_from_form` raises `InvalidInput(LINE_RANGE_MSG)`; a

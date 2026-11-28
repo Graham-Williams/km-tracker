@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
@@ -968,6 +969,28 @@ def index():
     return render_template("index.html", in_progress_cup=in_progress)
 
 
+MAX_PLAYER_NAME_LENGTH = 30
+
+
+def clean_player_name(raw):
+    """A submitted player name, ready to store (#87).
+
+    Drops control characters and the Unicode line/paragraph separators (a
+    newline or U+2028 in a name broke the inline JS on the cup forms), then
+    trims. Format characters (Cf) are kept: emoji ZWJ sequences need them.
+    Raises InvalidInput for an empty result or one over MAX_PLAYER_NAME_LENGTH,
+    the cap the forms' maxlength already implies.
+    """
+    name = "".join(
+        ch for ch in (raw or "") if unicodedata.category(ch) not in ("Cc", "Zl", "Zp")
+    ).strip()
+    if not name:
+        raise InvalidInput("Name cannot be empty.")
+    if len(name) > MAX_PLAYER_NAME_LENGTH:
+        raise InvalidInput(f"Name must be {MAX_PLAYER_NAME_LENGTH} characters or fewer.")
+    return name
+
+
 def parse_default_character(form, field, edition):
     """Return the submitted default character for an edition, or None if blank.
 
@@ -999,9 +1022,10 @@ def players():
 
 @app.route("/players", methods=["POST"])
 def create_player():
-    name = request.form.get("name", "").strip()
-    if not name:
-        flash("Name cannot be empty.")
+    try:
+        name = clean_player_name(request.form.get("name"))
+    except InvalidInput as e:
+        flash(str(e))
         return redirect(url_for("players"))
     has_line = request.form.get("has_line") == "on"
     try:
@@ -1055,10 +1079,11 @@ def update_player(player_id):
     if player is None:
         conn.close()
         abort(404)
-    name = request.form.get("name", "").strip()
-    if not name:
+    try:
+        name = clean_player_name(request.form.get("name"))
+    except InvalidInput as e:
         conn.close()
-        flash("Name cannot be empty.")
+        flash(str(e))
         return redirect(url_for("edit_player", player_id=player_id))
     has_line = request.form.get("has_line") == "on"
     line = request.form.get("line", "0").strip()

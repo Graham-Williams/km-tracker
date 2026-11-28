@@ -211,7 +211,7 @@
 
     var allPlayers = [
         {% for p in all_players %}
-        { id: {{ p.id }}, name: "{{ p.name }}", line: {{ p.line }}, hasLine: {{ p.has_line|int }} }{% if not loop.last %},{% endif %}
+        { id: {{ p.id }}, name: {{ p.name|tojson }}, line: {{ p.line }}, hasLine: {{ p.has_line|int }} }{% if not loop.last %},{% endif %}
         {% endfor %}
     ];
 
@@ -477,13 +477,15 @@
                 ? '<input type="number" name="lines[]" value="' + player.line + '" class="line-input"><input type="number" name="line_scores[]" placeholder="Line" class="line-score-input">'
                 : '<input type="hidden" name="lines[]" value="0">';
             div.innerHTML =
-                '<span class="score-name">' + player.name + '</span>' +
+                '<span class="score-name"></span>' +
                 '<span class="score-place"></span>' +
                 '<input type="hidden" name="player_ids[]" value="' + pid + '">' +
                 '<input type="number" name="scores[]" placeholder="' + (showLine ? 'Raw' : 'Pts') + '" min="0" class="score-input">' +
                 lineHtml +
                 '<label class="tb-wrapper disabled"><input type="checkbox" name="tiebreakers[]" value="' + pid + '" disabled> TB</label>' +
                 '<button type="button" class="remove-btn" title="Remove player">&times;</button>';
+            // The name is set as text, never parsed as HTML (#87).
+            div.querySelector(".score-name").textContent = player.name;
             container.appendChild(div);
             attachRowHandlers(div);
         }

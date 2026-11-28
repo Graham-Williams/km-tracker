@@ -73,7 +73,7 @@
 <script>
     var allPlayers = [
         {% for p in all_players %}
-        { id: {{ p.id }}, name: "{{ p.name }}", line: {{ p.line }}, hasLine: {{ p.has_line|int }} }{% if not loop.last %},{% endif %}
+        { id: {{ p.id }}, name: {{ p.name|tojson }}, line: {{ p.line }}, hasLine: {{ p.has_line|int }} }{% if not loop.last %},{% endif %}
         {% endfor %}
     ];
 
@@ -111,7 +111,9 @@
             : '';
         li.innerHTML =
             '<label><input type="checkbox" name="player_ids[]" value="' + pid + '" checked> ' +
-            player.name + '</label>' + lineHtml;
+            '</label>' + lineHtml;
+        // The name is set as text, never parsed as HTML (#87).
+        li.querySelector("label").appendChild(document.createTextNode(player.name));
         document.getElementById("player-list").appendChild(li);
         updateDropdown();
     });

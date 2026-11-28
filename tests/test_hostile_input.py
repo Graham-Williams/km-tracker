@@ -37,6 +37,9 @@ ROUND 2 (security-review follow-ups, see the section at the bottom):
   F4  no MAX_CONTENT_LENGTH and no list-length cap -> oversized-input DoS flank
 """
 
+import json
+import re
+
 import pytest
 
 from db import get_connection
@@ -737,3 +740,83 @@ def test_session_completion_rejects_out_of_range_tz_offset(client):
     assert b"Timezone offset" in response.data
     assert _count("cups", "status = 'in_progress'") == 1
     assert _count("scores") == 0
+
+
+# =============================================================================
+# Player names in inline JS, and the name rules (#87)
+# =============================================================================
+
+JS_BREAKING_NAME = "Toad\nJr\r   \"q\" </script>"
+
+
+def _all_players_literal(html):
+    return re.search(r"var allPlayers = \[(.*?)\];", html, re.S).group(1)
+
+
+def _insert_player_directly(name):
+    """A name the forms can no longer store, as legacy data might hold."""
+    conn = get_connection()
+    conn.execute("INSERT INTO players (name) VALUES (?)", (name,))
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("path", ["/cups/new", "/cup-session/new", "/cups/1/edit"])
+def test_player_name_with_line_breaks_keeps_the_inline_js_valid(client, path):
+    _insert_player_directly(JS_BREAKING_NAME)
+    client.post(
+        "/cups",
+        data={"date": "2026-03-15T20:00", "player_ids[]": ["1"], "scores[]": ["5"], "lines[]": ["0"]},
+    )
+    html = client.get(path).data.decode()
+    literal = _all_players_literal(html)
+
+    # No raw line terminator may sit inside the JS string literal...
+    for ch in ("\n", "\r", " ", " "):
+        assert ch not in literal.split("name: ", 1)[1].split(", line:", 1)[0]
+    # ...the script must not be closed early by the name...
+    assert "</script>" not in literal
+    # ...and the literal decodes back to the exact name (JSON is valid JS).
+    name_literal = re.search(r"name: (.*?), line:", literal).group(1)
+    assert json.loads(name_literal) == JS_BREAKING_NAME
+
+
+def test_create_player_strips_control_characters(client):
+    client.post("/players", data={"name": "Toad\nJr\t\x00 "})
+    conn = get_connection()
+    name = conn.execute("SELECT name FROM players").fetchone()["name"]
+    conn.close()
+    assert name == "ToadJr"
+
+
+def test_edit_player_strips_control_characters(client):
+    create_player(client, "Toad")
+    client.post("/players/1/edit", data={"name": "Toad\r\nJr"})
+    conn = get_connection()
+    name = conn.execute("SELECT name FROM players").fetchone()["name"]
+    conn.close()
+    assert name == "ToadJr"
+
+
+def test_create_player_rejects_a_name_over_30_characters(client):
+    response = client.post("/players", data={"name": "A" * 31}, follow_redirects=True)
+    assert b"30 characters" in response.data
+    assert _count("players") == 0
+
+
+def test_edit_player_rejects_a_name_over_30_characters(client):
+    create_player(client, "Toad")
+    response = client.post("/players/1/edit", data={"name": "B" * 31}, follow_redirects=True)
+    assert b"30 characters" in response.data
+    assert _count("players", "name = 'Toad'") == 1
+
+
+def test_a_30_character_name_is_accepted(client):
+    client.post("/players", data={"name": "A" * 30})
+    assert _count("players", "name = ?", ("A" * 30,)) == 1
+
+
+def test_a_name_of_only_control_characters_is_empty(client):
+    response = client.post("/players", data={"name": "\n\t\x00"}, follow_redirects=True)
+    assert b"cannot be empty" in response.data
+    assert _count("players") == 0
