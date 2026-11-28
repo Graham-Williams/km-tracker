@@ -485,7 +485,8 @@ is generated in-process and the JWKS fetch is monkeypatched):
     ±`MAX_LINE` (999) on `POST /players/<id>/edit` and in `lines[]`
     (`parse_scores_from_form` raises `InvalidInput(LINE_RANGE_MSG)`; a
     non-numeric `lines[]` value is still leniently read as 0), so the ±3 line
-    adjustment can't overflow. `handle_overflow` RETURNS a 404 response:
+    adjustment can't overflow; `apply_line_adjustments` clamps the adjusted
+    line to the same bound. `handle_overflow` RETURNS a 404 response:
     `abort()` inside an errorhandler isn't re-dispatched and became a 500.
 - `tests/test_session_flow_abuse.py` — out-of-order/double-submit session
   flows: double score submit (no duplicate scores / double line adjustments),

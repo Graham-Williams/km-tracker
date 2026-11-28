@@ -1995,7 +1995,9 @@ def apply_line_adjustments(conn, cup_id, scores_data):
             delta = 3
 
         line_before = player_line_by_id[s["player_id"]]
-        line_after = line_before + delta
+        # Clamped to the same ±MAX_LINE bound the forms enforce (#89), or the
+        # player's next completion/edit would refuse their own line.
+        line_after = max(-MAX_LINE, min(MAX_LINE, line_before + delta))
         conn.execute("UPDATE players SET line = ? WHERE id = ?", (line_after, s["player_id"]))
         conn.execute(
             "INSERT INTO line_changes (cup_id, player_id, line_before, line_after) VALUES (?, ?, ?, ?)",

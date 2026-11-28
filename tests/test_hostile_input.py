@@ -517,28 +517,18 @@ def test_cup_lines_out_of_range_are_rejected(client):
     assert _count("cups") == 0
 
 
-def test_overflow_error_handler_returns_404_not_500(client):
-    """A line already at the SQLite limit (legacy data) overflows when the
-    3-player Wii adjustment adds +3. The handler must answer 404 (it used to
-    call abort() inside itself, which Flask turns into a 500) and nothing from
-    the completion is kept."""
-    for name in ("Alice", "Bob", "Carol"):
-        create_player(client, name, has_line=True)
-    client.post("/cup-session/new", data={"player_ids[]": ["1", "2", "3"]})
-    _set_line_directly(3, 2**63 - 1)
+def test_overflow_error_handler_returns_404_not_500(client, monkeypatch):
+    """An OverflowError that slips past validation must answer 404 (#89): the
+    handler used to call abort() inside itself, which Flask turns into a 500.
+    (Line clamping closed the known path, so the error is raised directly.)"""
+    import app as appmod
 
-    response = client.post(
-        "/cup-session/1/complete",
-        data={
-            "player_ids[]": ["1", "2", "3"],
-            "scores[]": ["60", "50", "40"],
-            "lines[]": ["0", "0", "0"],
-        },
-    )
+    def overflow():
+        raise OverflowError("Python int too large to convert to SQLite INTEGER")
 
-    assert response.status_code == 404
-    assert _count("cups", "status = 'in_progress'") == 1
-    assert _count("scores") == 0
+    monkeypatch.setattr(appmod, "get_in_progress_cup", overflow)
+
+    assert client.get("/").status_code == 404
 
 
 def test_update_player_empty_name_does_not_wedge_connection(client):
@@ -839,3 +829,26 @@ def test_a_name_of_only_control_characters_is_empty(client):
     response = client.post("/players", data={"name": "\n\t\x00"}, follow_redirects=True)
     assert b"cannot be empty" in response.data
     assert _count("players") == 0
+
+
+@pytest.mark.parametrize("start, place_scores, expected", [
+    (998, ("40", "50", "60"), 999),    # 3rd place: +3 would make 1001
+    (-998, ("60", "50", "40"), -999),  # 1st place: -3 would make -1001
+])
+def test_line_adjustment_is_clamped_to_the_line_bound(client, start, place_scores, expected):
+    """A completed cup can't move a line past ±MAX_LINE, or that player's forms
+    would then refuse their own line (#89)."""
+    for name in ("Alice", "Bob", "Carol"):
+        create_player(client, name, has_line=True)
+    client.post("/players/1/edit", data={"name": "Alice", "has_line": "on", "line": str(start)})
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2", "3"]})
+    client.post(
+        "/cup-session/1/complete",
+        data={
+            "player_ids[]": ["1", "2", "3"],
+            "scores[]": list(place_scores),
+            "lines[]": ["0", "0", "0"],
+        },
+    )
+    assert _count("players", "id = 1 AND line = ?", (expected,)) == 1
+    assert _count("line_changes", "player_id = 1 AND line_after = ?", (expected,)) == 1
