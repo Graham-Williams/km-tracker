@@ -1291,13 +1291,21 @@ def edit_cup(cup_id):
 def update_cup(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, game_edition, first_edition FROM cups "
+        "SELECT id, status, game_edition, first_edition FROM cups "
         "WHERE id = ? AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
         conn.close()
         abort(404)
+    if cup["status"] == "in_progress":
+        # A live cup's scores are written once, by the completion form (#120).
+        # Scores written here would sit on the in-progress cup until completion
+        # overwrote them. The edit page isn't linked for a live cup; this
+        # catches a direct POST, writing nothing.
+        conn.close()
+        flash("This cup is still in progress. Finish it from the cup session.")
+        return redirect(url_for("cup_session_race", cup_id=cup_id))
 
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None

@@ -88,3 +88,45 @@ def test_edit_and_delete_score_on_in_progress_cup_still_work(client):
 
     client.post(f"/scores/{score_id}/delete")
     assert _score_row(score_id) is None
+
+
+# --- #120: /cups/<id>/edit on a live cup ------------------------------------
+
+
+def _cup_state(cup_id):
+    conn = get_connection()
+    cup = tuple(
+        conn.execute(
+            "SELECT date, notes, status FROM cups WHERE id = ?", (cup_id,)
+        ).fetchone()
+    )
+    scores = conn.execute(
+        "SELECT COUNT(*) AS n FROM scores WHERE cup_id = ?", (cup_id,)
+    ).fetchone()["n"]
+    conn.close()
+    return cup, scores
+
+
+def test_edit_cup_rejects_scores_on_in_progress_cup(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
+    before = _cup_state(1)
+
+    resp = client.post(
+        "/cups/1/edit",
+        data={
+            "date": "2026-03-15T20:00",
+            "notes": "sneaky",
+            "tz_offset": "",
+            "player_ids[]": ["1", "2"],
+            "scores[]": ["50", "40"],
+            "lines[]": ["0", "0"],
+        },
+        follow_redirects=True,
+    )
+
+    assert resp.status_code == 200
+    assert IN_PROGRESS_FLASH in resp.data
+    assert _cup_state(1) == before
+    assert before[1] == 0

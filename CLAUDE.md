@@ -471,7 +471,7 @@ is generated in-process and the JWKS fetch is monkeypatched):
 - `tests/test_data_integrity.py` — regression tests for the data-integrity
   batch (issues #36/#39/#40/#41/#45); see "Data-integrity guards" below.
 
-### Data-integrity guards (issues #36, #39, #40, #41, #45, #78, #116)
+### Data-integrity guards (issues #36, #39, #40, #41, #45, #63, #71, #78, #79, #91, #97, #116, #120, #129)
 
 Stat-corrupting / crash holes found by `break-staging`, now guarded. These are
 validation/atomicity fixes only — no data migration. Contracts a future agent
@@ -489,6 +489,9 @@ must not regress:
   the `_CUP_IN_PROGRESS_SQL` EXISTS inside the UPDATE/DELETE itself) and flash
   "Scores can only be modified on a cup that is currently in progress." A
   finished cup's scores change only through `/cups/<id>/edit`.
+- **Cup edit on a live cup (#120):** `POST /cups/<id>/edit` refuses an
+  `in_progress` cup (flash + redirect to its session page, nothing written).
+  A live cup's scores are written once, by the completion form.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also
