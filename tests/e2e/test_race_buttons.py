@@ -248,3 +248,150 @@ def test_the_course_name_is_hidden_while_the_wheel_turns(page, base_url, _server
     expect(page.locator("#wheel-label.visible")).to_have_count(0)
     expect(page.locator(LANDED)).to_be_visible(timeout=10000)
     _expect_landed_name(page, courses_for("wii")[0] + " (1)")
+
+
+# --- Taps that land on a button that wasn't there a moment ago ------------------
+
+
+def _next_race_posts(page):
+    posts = []
+    page.on(
+        "request",
+        lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/next-race") else None,
+    )
+    return posts
+
+
+def _races_recorded(db_path):
+    conn = get_connection(db_path)
+    n = conn.execute("SELECT count(*) FROM races").fetchone()[0]
+    conn.close()
+    return n
+
+
+def test_a_double_tap_on_spin_never_records_a_race(page, base_url, _server):
+    """In instant mode the course lands the moment /spin answers and Next Race
+    takes Spin's place under the finger, so the second tap of a double tap
+    used to record the race. Next Race ignores taps (and shows disabled) for
+    a moment after it appears, then works normally. Phone size: the sticky
+    bar grows upward, so Next Race lands right where Spin was."""
+    page.set_viewport_size({"width": 375, "height": 667})
+    _open(page, base_url, _server)
+    posts = _next_race_posts(page)
+    held = []
+    page.route("**/spin", lambda route: held.append(route))
+
+    box = page.locator("#spin-btn").bounding_box()
+    x, y = box["x"] + box["width"] * 0.75, box["y"] + box["height"] / 2
+    page.mouse.click(x, y)
+    page.wait_for_timeout(100)
+    assert len(held) == 1
+    held[0].continue_()
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+
+    # The second tap of the double tap, on the same spot, now over Next Race.
+    # (A disabled .btn has pointer-events: none, so check its box, not
+    # elementFromPoint.)
+    nb = page.locator("#next-race-btn").bounding_box()
+    assert nb["x"] <= x <= nb["x"] + nb["width"] and nb["y"] <= y <= nb["y"] + nb["height"]
+    expect(page.locator("#next-race-btn")).to_be_disabled()
+    page.mouse.click(x, y)
+    page.wait_for_timeout(300)
+    assert posts == []
+
+    # A deliberate tap a moment later still records the race.
+    expect(page.locator("#next-race-btn")).to_be_enabled(timeout=2000)
+    page.mouse.click(x, y)
+    page.locator(".page-subtitle", has_text="Race 2 of 4").wait_for(timeout=10000)
+    assert len(posts) == 1
+    assert _races_recorded(_server["db_path"]) == 1
+
+
+def _hold(page, pattern):
+    held = []
+    page.route(pattern, lambda route: held.append(route))
+    return held
+
+
+def _wait_held(page, held):
+    for _ in range(50):
+        if held:
+            return held[0]
+        page.wait_for_timeout(20)
+    raise AssertionError("request never sent")
+
+
+def _fulfill_json(route, body, status=200):
+    route.fulfill(status=status, content_type="application/json", body=body)
+
+
+def test_next_race_is_locked_while_a_voto_is_in_flight(page, base_url, _server):
+    _open(page, base_url, _server)
+    page.on("dialog", lambda d: d.accept())
+    _land(page)
+    expect(page.locator("#next-race-btn")).to_be_enabled()
+    held = _hold(page, "**/voto")
+
+    page.click("#voto-btn")
+    page.click("#voto-confirm-btn")
+    route = _wait_held(page, held)
+    expect(page.locator("#next-race-btn")).to_be_disabled()
+
+    # The server refuses: the course still stands, so Next Race comes back.
+    _fulfill_json(route, '{"error": "No votoes left"}', status=400)
+    expect(page.locator("#next-race-btn")).to_be_enabled()
+    expect(page.locator("#next-race-btn")).to_be_visible()
+
+
+def test_next_race_is_locked_while_a_half_veto_is_in_flight(page, base_url, _server):
+    _open(page, base_url, _server)
+    page.on("dialog", lambda d: d.accept())
+    _land(page)
+    held = _hold(page, "**/half-veto")
+
+    # A failed coin flip: locked until the reply, then usable again.
+    page.click("#half-veto-btn")
+    page.locator("#player-picker li").first.click()
+    route = _wait_held(page, held)
+    expect(page.locator("#next-race-btn")).to_be_disabled()
+    _fulfill_json(route, '{"success": false, "remaining": 1}')
+    page.click("#coin-ok-btn")
+    expect(page.locator("#next-race-btn")).to_be_enabled()
+
+    # A refused half veto: same.
+    held.clear()
+    page.click("#half-veto-btn")
+    page.locator("#player-picker li").first.click()
+    route = _wait_held(page, held)
+    expect(page.locator("#next-race-btn")).to_be_disabled()
+    _fulfill_json(route, '{"error": "No half vetoes left"}', status=400)
+    expect(page.locator("#next-race-btn")).to_be_enabled()
+
+
+def test_spin_recovers_from_a_failed_request(page, base_url, _server):
+    """A 500 HTML page (r.json() rejects) or a dropped connection must not
+    leave Spin disabled for good."""
+    _open(page, base_url, _server)
+    dialogs = []
+    page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+
+    page.route(
+        "**/spin",
+        lambda route: route.fulfill(status=500, content_type="text/html",
+                                    body="<html><body>Internal Server Error</body></html>"),
+    )
+    page.click("#spin-btn")
+    expect(page.locator("#spin-btn")).to_be_enabled()
+    expect(page.locator("#next-race-btn")).to_be_hidden()
+    assert len(dialogs) == 1
+
+    page.unroute("**/spin")
+    page.route("**/spin", lambda route: route.abort())
+    page.click("#spin-btn")
+    expect(page.locator("#spin-btn")).to_be_enabled()
+    assert len(dialogs) == 2
+
+    # And it still works once the network does.
+    page.unroute("**/spin")
+    _land(page)
+    _expect_landed_state(page)
