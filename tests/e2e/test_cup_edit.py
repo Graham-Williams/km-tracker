@@ -149,3 +149,58 @@ def test_edit_cup_round_trip_preserves_date_across_dst(browser, base_url, _serve
     finally:
         context.close()
     assert _stored_date(db, cup_id) == stored
+
+
+def _seed_players(db_path, names):
+    conn = get_connection(db_path)
+    ids = [conn.execute("INSERT INTO players (name) VALUES (?)", (n,)).lastrowid for n in names]
+    conn.commit()
+    conn.close()
+    return ids
+
+
+def _seed_live_cup(db_path, player_ids):
+    conn = get_connection(db_path)
+    cup_id = conn.execute(
+        "INSERT INTO cups (date, status, game_edition) VALUES ('2026-09-01 20:00:00', 'in_progress', 'wii')"
+    ).lastrowid
+    for pid in player_ids:
+        conn.execute("INSERT INTO cup_players (cup_id, player_id) VALUES (?, ?)", (cup_id, pid))
+    conn.commit()
+    conn.close()
+    return cup_id
+
+
+def _latest_cup_date(db_path):
+    conn = get_connection(db_path)
+    row = conn.execute("SELECT date FROM cups ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    return row["date"]
+
+
+# New York local times for 19:00 UTC: EST in January, EDT in July.
+@pytest.mark.parametrize(
+    "entered, stored",
+    [("2026-01-15T14:00", "2026-01-15 19:00:00"), ("2026-07-15T15:00", "2026-07-15 19:00:00")],
+)
+@pytest.mark.parametrize("form", ["new", "complete"])
+def test_entered_date_is_stored_with_its_own_dst_offset(browser, base_url, _server, form, entered, stored):
+    """/cups/new and the completion form convert the date typed in with that
+    date's own offset, not today's (#118 follow-up)."""
+    db = _server["db_path"]
+    (alice,) = _seed_players(db, ["Alice"])
+    if form == "new":
+        url = f"{base_url}/cups/new"
+    else:
+        url = f"{base_url}/cup-session/{_seed_live_cup(db, [alice])}/complete"
+    context = browser.new_context(timezone_id="America/New_York")
+    try:
+        page = context.new_page()
+        page.goto(url)
+        page.fill("#cup-date", entered)
+        page.locator('.score-row input[name="scores[]"]').first.fill("50")
+        page.click('#cup-form button[type="submit"]')
+        page.wait_for_url(f"{base_url}/cups")
+    finally:
+        context.close()
+    assert _latest_cup_date(db) == stored

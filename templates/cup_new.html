@@ -170,10 +170,22 @@
 
 <script src="{{ url_for('static', filename='js/photo_score.js') }}"></script>
 <script>
-    document.getElementById("tz-offset").value = new Date().getTimezoneOffset();
+    // tz_offset is the offset AT THE ENTERED DATE, not today's (#118): a cup
+    // dated across a DST change from today would otherwise shift an hour. A
+    // datetime-local value without a zone parses as local time.
+    var tzOffsetInput = document.getElementById("tz-offset");
+    var cupDateInput = document.getElementById("cup-date");
+    function offsetForEnteredDate() {
+        var entered = new Date(cupDateInput.value);
+        return isNaN(entered) ? new Date().getTimezoneOffset() : entered.getTimezoneOffset();
+    }
     var now = new Date();
     now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-    document.getElementById("cup-date").value = now.toISOString().slice(0, 16);
+    cupDateInput.value = now.toISOString().slice(0, 16);
+    tzOffsetInput.value = offsetForEnteredDate();
+    document.getElementById("cup-form").addEventListener("submit", function() {
+        tzOffsetInput.value = offsetForEnteredDate();
+    });
 
     // Direct /cups/new cups have no edition picker and default to Wii.
     initPhotoScore({

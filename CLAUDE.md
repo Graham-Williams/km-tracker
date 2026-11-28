@@ -548,13 +548,14 @@ must not regress:
   this race's console (option values stay the `COURSES` index), so the UI never
   offers what the server refuses. The completion form's `race_N` overrides are
   not checked for repeats.
-- **Cup edit keeps its time across DST (#118):** `cup_edit.html` submits
+- **Cup dates keep their time across DST (#118):** `cup_edit.html`,
+  `cup_new.html` and `cup_session_complete.html` each submit
   `tz_offset` computed from the entered datetime-local value
   (`new Date(value).getTimezoneOffset()`, refreshed on submit), the same offset
   it used to display the stored UTC date, so an unchanged save round-trips.
   Covered by `tests/e2e/test_cup_edit.py::test_edit_cup_round_trip_preserves_date_across_dst`
-  (a New York browser context, a January and a July cup). `cup_new.html` and
-  the completion form still send today's offset.
+  and `test_entered_date_is_stored_with_its_own_dst_offset` (both other
+  forms), each in a New York browser context with a January and a July date.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also
