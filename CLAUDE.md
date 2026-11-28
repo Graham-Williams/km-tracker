@@ -11,7 +11,7 @@ This is a public GitHub repo — keep all committed content professional and gen
 - **Git:** Use conventional commits (`feat:`, `fix:`, `chore:`, etc.) with meaningful messages
 - **Branches:** `feature/<name>`, `fix/<name>`, `chore/<name>`
 - **Git operations are allowed** — branching, committing, pushing, and opening PRs
-- **CI:** GitHub Actions runs pytest (unit + e2e) on every push to main and on PRs
+- **CI:** GitHub Actions runs pytest (unit + e2e) on every push to main and on PRs. The `test` and `docker-e2e` jobs each have `timeout-minutes: 15` (runs take ~4-5 min) and the Playwright browser install step has 5, so a stalled download fails fast instead of holding a runner for GitHub's 360-minute default (#84)
 
 ## Tech Stack
 
