@@ -461,9 +461,15 @@ is generated in-process and the JWKS fetch is monkeypatched):
       so the sum can no longer 500 at bind time.
     - **F3** `update_cup` (empty/invalid date), `update_player` (empty name),
       and `update_score` (empty score) error paths now close their connection.
-    - **F4** `app.config["MAX_CONTENT_LENGTH"] = 256 KB` caps request bodies
-      (→ 413), and `parse_scores_from_form` rejects lists longer than
-      `MAX_SCORE_ROWS` (50) — oversized-input DoS flank.
+    - **F4** `app.config["MAX_CONTENT_LENGTH"]` caps request bodies (→ 413;
+      1 MB since the photo feature), and `parse_scores_from_form` rejects lists
+      longer than `MAX_SCORE_ROWS` (50) — oversized-input DoS flank.
+  - **JSON bodies (#128, #88):** every fetch() endpoint (`half-veto`,
+    `next-race`, `/cups/<id>/photo/<block>`, `/extract-scores`) parses its body
+    with `json_object_body()`, which returns a 400 `{"error": "JSON body
+    required"}` for a wrong content type, malformed JSON, a non-object body
+    (`"x"`, `5`, `true`, `[1]`, `null`) and a deeply nested body that makes the
+    stdlib parser raise `RecursionError`. New JSON endpoints should use it.
 - `tests/test_session_flow_abuse.py` — out-of-order/double-submit session
   flows: double score submit (no duplicate scores / double line adjustments),
   acting on completed/cancelled cups, veto/race counters never exceed limits,

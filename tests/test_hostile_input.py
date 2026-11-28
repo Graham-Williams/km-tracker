@@ -37,6 +37,8 @@ ROUND 2 (security-review follow-ups, see the section at the bottom):
   F4  no MAX_CONTENT_LENGTH and no list-length cap -> oversized-input DoS flank
 """
 
+import pytest
+
 from db import get_connection
 from helpers import create_player
 
@@ -531,3 +533,59 @@ def test_absurd_player_list_length_rejected(client):
     )
     assert response.status_code < 500
     assert _count("cups") == 0
+
+
+# =============================================================================
+# JSON endpoints: the body must be an object (#128, #88)
+# =============================================================================
+
+NON_OBJECT_BODIES = ['"str"', "5", "true", "[1]", "1.5", "null", "[]"]
+# ~100 KB of nesting: well under MAX_CONTENT_LENGTH, deep enough that the
+# stdlib parser raises RecursionError (which get_json(silent=True) doesn't catch).
+DEEPLY_NESTED = "[" * 100_000
+
+
+@pytest.mark.parametrize("endpoint", ["half-veto", "next-race"])
+@pytest.mark.parametrize("body", NON_OBJECT_BODIES)
+def test_session_json_endpoints_reject_non_object_json(client, endpoint, body):
+    cup_id = _start_session(client)
+
+    resp = client.post(
+        f"/cup-session/{cup_id}/{endpoint}", data=body, content_type="application/json"
+    )
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+    assert _count("races") == 0
+    assert _count("cup_players", "half_veto_count > 0") == 0
+
+
+def _json_endpoint_url(client, monkeypatch, endpoint):
+    if endpoint == "extract-scores":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        return "/extract-scores"
+    cup_id = _start_session(client)
+    if endpoint == "photo":
+        return f"/cups/{cup_id}/photo/1"
+    return f"/cup-session/{cup_id}/{endpoint}"
+
+
+@pytest.mark.parametrize("endpoint", ["half-veto", "next-race", "photo", "extract-scores"])
+def test_json_endpoints_reject_deeply_nested_body(client, monkeypatch, endpoint):
+    url = _json_endpoint_url(client, monkeypatch, endpoint)
+
+    resp = client.post(url, data=DEEPLY_NESTED, content_type="application/json")
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+
+
+@pytest.mark.parametrize("endpoint", ["photo", "extract-scores"])
+@pytest.mark.parametrize("body", NON_OBJECT_BODIES)
+def test_photo_json_endpoints_reject_non_object_json(client, monkeypatch, endpoint, body):
+    url = _json_endpoint_url(client, monkeypatch, endpoint)
+
+    resp = client.post(url, data=body, content_type="application/json")
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()

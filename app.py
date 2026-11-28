@@ -2357,6 +2357,24 @@ def apply_stale_veto_forfeit(conn, cup_id):
     return [r["name"] for r in rows]
 
 
+def json_object_body():
+    """Parse the request body as a JSON object, for the fetch() endpoints.
+
+    Returns (data, None), or (None, error_response) for anything that isn't a
+    JSON object: a wrong content type, malformed JSON, a valid non-object body
+    such as "x", 5 or [1] (#128), or a body nested deeply enough that the
+    stdlib parser raises RecursionError, which get_json(silent=True) does not
+    catch (#88). Every case is a clean 400 with a JSON error, never a 500.
+    """
+    try:
+        data = request.get_json(silent=True)
+    except RecursionError:
+        data = None
+    if not isinstance(data, dict):
+        return None, (jsonify({"error": "JSON body required"}), 400)
+    return data, None
+
+
 @app.route("/cup-session/new")
 def cup_session_new():
     in_progress = get_in_progress_cup()
@@ -2602,8 +2620,10 @@ def cup_session_spin(cup_id):
 
 @app.route("/cup-session/<int:cup_id>/half-veto", methods=["POST"])
 def cup_session_half_veto(cup_id):
-    data = request.get_json()
-    player_id = data.get("player_id") if data else None
+    data, error = json_object_body()
+    if error:
+        return error
+    player_id = data.get("player_id")
 
     conn = get_connection()
     try:
@@ -2674,8 +2694,10 @@ def cup_session_voto(cup_id):
 
 @app.route("/cup-session/<int:cup_id>/next-race", methods=["POST"])
 def cup_session_next_race(cup_id):
-    data = request.get_json()
-    map_name = data.get("map") if data else None
+    data, error = json_object_body()
+    if error:
+        return error
+    map_name = data.get("map")
     # Must be a non-empty string: a non-scalar (list/dict) would raise
     # sqlite3.InterfaceError when bound as a parameter.
     if not isinstance(map_name, str) or not map_name.strip():
@@ -3291,9 +3313,9 @@ def upload_cup_block_photo(cup_id, block):
     """
     if block not in PHOTO_BLOCKS:
         return jsonify({"error": "Unknown photo block"}), 400
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "JSON body required"}), 400
+    data, error = json_object_body()
+    if error:
+        return error
     try:
         image = decode_photo(data.get("image"), data.get("mime_type"))
     except InvalidInput as e:
@@ -3786,9 +3808,9 @@ def extract_scores():
     if not extraction_enabled():
         return jsonify({"error": "extraction not configured"}), 503
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "JSON body required"}), 400
+    data, error = json_object_body()
+    if error:
+        return error
 
     block, error = parse_photo_block(data)
     if error:
