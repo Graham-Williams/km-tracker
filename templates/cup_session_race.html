@@ -890,6 +890,12 @@
 
         var nrConfirmBtn = document.getElementById("next-race-confirm-btn");
         if (nrConfirmBtn) {
+            // A page restored from the back/forward cache (or Firefox's
+            // form-state restore) can come back with Confirm still disabled
+            // from the submit that navigated away. Every show starts fresh.
+            window.addEventListener("pageshow", function() {
+                nrConfirmBtn.disabled = false;
+            });
             nrConfirmBtn.addEventListener("click", function() {
                 // One POST per confirm (#97): a double-click used to fire two
                 // and could record the same course twice.
