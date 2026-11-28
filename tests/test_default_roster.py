@@ -206,12 +206,16 @@ def test_player_edited_out_of_a_finished_session_cup_is_dropped(client, path):
     assert _preselected(client, path) == {1, 2}
 
 
-@pytest.mark.parametrize("path", FORMS)
-def test_player_whose_score_was_deleted_from_a_finished_session_cup_is_dropped(client, path):
-    _setup_players(client)
-    _play_session(client, 1, [1, 2, 3])
-    client.post(f"/scores/{_score_id(1, 3)}/delete")
-    assert _preselected(client, path) == {1, 2}
+def _delete_score_row(cup_id, player_id):
+    """Drop a score row directly. The raw /scores/<id>/delete route only works
+    on an in-progress cup (#63), so a finished cup can lose rows only through
+    /cups/<id>/edit (which refuses to empty it, #78) or legacy data."""
+    conn = get_connection()
+    conn.execute(
+        "DELETE FROM scores WHERE cup_id = ? AND player_id = ?", (cup_id, player_id)
+    )
+    conn.commit()
+    conn.close()
 
 
 @pytest.mark.parametrize("path", FORMS)
@@ -219,7 +223,7 @@ def test_finished_session_cup_with_no_scores_left_uses_its_session_roster(client
     _setup_players(client)
     _play_session(client, 1, [1, 2])
     for player_id in (1, 2):
-        client.post(f"/scores/{_score_id(1, player_id)}/delete")
+        _delete_score_row(1, player_id)
     assert _preselected(client, path) == {1, 2}
 
 
@@ -237,7 +241,7 @@ def test_last_cup_with_nobody_on_it_preselects_every_player(client, path):
     """A manual cup whose only score was deleted has no roster to copy."""
     _setup_players(client)
     create_cup_with_scores(client, "2026-03-15T20:00", [(2, 100)])
-    client.post(f"/scores/{_score_id(1, 2)}/delete")
+    _delete_score_row(1, 2)
     assert _preselected(client, path) == {1, 2, 3, 4}
 
 
@@ -288,11 +292,12 @@ def _stored_date(cup_id):
 
 @pytest.mark.parametrize("path", FORMS)
 def test_cup_created_with_a_mistyped_year_is_not_the_last_cup(client, path):
-    """cups.date sorts as text, so year 0026 must be stored zero-padded."""
+    """cups.date sorts as text, so a year like 0026 is refused outright (#90)
+    rather than stored where it would sort wrongly."""
     _setup_players(client)
     create_cup_with_scores(client, "0026-10-11T20:00", [(3, 9)])
     create_cup_with_scores(client, "2026-10-11T20:00", [(1, 50), (2, 40)])
-    assert _stored_date(1) == "0026-10-11 20:00:00"
+    assert _stored_date(1) == "2026-10-11 20:00:00"
     assert _preselected(client, path) == {1, 2}
 
 
@@ -312,5 +317,5 @@ def test_cup_edited_to_a_mistyped_year_is_not_the_last_cup(client, path):
             "lines[]": ["0"],
         },
     )
-    assert _stored_date(1) == "0300-01-01 10:00:00"
+    assert _stored_date(1) == "2026-03-15 20:00:00"  # the edit was refused (#90)
     assert _preselected(client, path) == {1, 2}

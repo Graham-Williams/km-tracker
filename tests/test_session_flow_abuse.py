@@ -376,3 +376,92 @@ def test_spin_after_all_races_rejected_without_side_effects(client):
     count = conn.execute("SELECT COUNT(*) FROM races WHERE cup_id = ?", (cup_id,)).fetchone()[0]
     conn.close()
     assert count == 4
+
+
+def test_cancelling_a_cup_leaves_no_scores(client):
+    """Issue #129: a standalone score on the live cup must not outlive a cancel."""
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    resp = client.post(
+        "/cup-session/new",
+        data={"player_ids[]": ["1", "2"], "game_edition": "wii"},
+    )
+    cup_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+
+    client.post("/scores", data={"cup_id": cup_id, "player_id": "1", "score": "8"})
+    conn = get_connection()
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM scores WHERE cup_id = ?", (cup_id,)
+    ).fetchone()["n"] == 1
+    conn.close()
+
+    client.post(f"/cup-session/{cup_id}/cancel")
+
+    conn = get_connection()
+    try:
+        status = conn.execute("SELECT status FROM cups WHERE id = ?", (cup_id,)).fetchone()["status"]
+        leftover = conn.execute(
+            "SELECT COUNT(*) AS n FROM scores WHERE cup_id = ?", (cup_id,)
+        ).fetchone()["n"]
+    finally:
+        conn.close()
+
+    assert status == "cancelled"
+    assert leftover == 0
+
+
+def test_cancel_of_a_completed_cup_keeps_its_scores(client):
+    """The score delete rides on the status change: a no-op cancel deletes nothing."""
+    _setup_players(client)
+    cup_id = _start_session(client)
+    _play_races(client, cup_id)
+    _submit(client, cup_id)
+
+    client.post(f"/cup-session/{cup_id}/cancel")
+
+    snap = _snapshot(cup_id)
+    assert snap["status"] == "completed"
+    assert len(snap["scores"]) == 3
+
+
+def _race_maps(cup_id):
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT map FROM races WHERE cup_id = ? ORDER BY race_number", (cup_id,)
+    ).fetchall()
+    conn.close()
+    return [r["map"] for r in rows]
+
+
+def test_next_race_rejects_a_course_already_played_in_this_cup(client):
+    """Issue #97: the write door enforces the wheel's no-repeat rule."""
+    _setup_players(client)
+    cup_id = _start_session(client)
+    first = client.post(f"/cup-session/{cup_id}/next-race", json={"map": "Rainbow Road"})
+    assert first.status_code == 200
+
+    # A double-click resends the same course for the next race.
+    resp = client.post(f"/cup-session/{cup_id}/next-race", json={"map": "Rainbow Road"})
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+    assert _race_maps(cup_id) == ["Rainbow Road"]
+
+
+def test_next_race_allows_a_shared_course_name_on_the_other_console(client, monkeypatch):
+    """Per console: Wii Rainbow Road doesn't use up MK8DX Rainbow Road."""
+    import app as appmod
+
+    monkeypatch.setattr(appmod, "flip_first_console", lambda: "wii")
+    _setup_players(client)
+    client.post(
+        "/cup-session/new", data={"player_ids[]": ["1", "2"], "game_edition": "mixed"}
+    )
+    for course in ["Rainbow Road", "Coconut Mall", "Rainbow Road"]:
+        assert (
+            client.post("/cup-session/1/next-race", json={"map": course}).status_code == 200
+        )
+    # ...but not twice on the Switch half.
+    resp = client.post("/cup-session/1/next-race", json={"map": "Rainbow Road"})
+    assert resp.status_code == 400
+    assert _race_maps(1) == ["Rainbow Road", "Coconut Mall", "Rainbow Road"]

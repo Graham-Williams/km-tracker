@@ -332,3 +332,17 @@ def test_half_veto_flow(page, base_url):
     msg = page.locator("#coin-message").text_content()
     assert msg in ["So skipped", "Veto failed. Course stands."]
     page.click("#coin-ok-btn")
+
+
+def test_confirm_button_is_re_enabled_when_the_page_is_shown_again(page, base_url):
+    """Back/forward cache and Firefox's form-state restore can bring the race
+    page back with Confirm still disabled from an in-flight submit (#97).
+    The page re-enables it on pageshow."""
+    _start_session(page, base_url)
+    confirm = page.locator("#next-race-confirm-btn")
+    page.evaluate("document.getElementById('next-race-confirm-btn').disabled = true")
+    assert confirm.is_disabled()
+
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+
+    assert confirm.is_enabled()

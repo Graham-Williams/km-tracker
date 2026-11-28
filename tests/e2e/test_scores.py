@@ -60,10 +60,35 @@ def test_create_standalone_score(page, base_url):
     assert page.locator(".score-item", has_text="Carol").is_visible()
 
 
-def test_edit_standalone_score(page, base_url):
-    _setup_cup_with_player(page, base_url)
+def _live_cup_with_standalone_score(page, base_url):
+    """Alice and Bob in a live cup, with a standalone score of 50 for Alice.
+
+    The raw score editor only changes scores on an in-progress cup (#63); a
+    finished cup's scores are edited through /cups/<id>/edit.
+    """
+    page.goto(f"{base_url}/players")
+    page.fill('input[name="name"]', "Alice")
+    page.click('button[type="submit"]')
+    page.fill('input[name="name"]', "Bob")
+    page.click('button[type="submit"]')
+    page.goto(f"{base_url}/cup-session/new")
+    page.click('button[type="submit"]')
+    conn = get_connection()
+    cup = conn.execute(
+        "SELECT id FROM cups WHERE status = 'in_progress' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    alice = conn.execute("SELECT id FROM players WHERE name = 'Alice'").fetchone()
+    conn.close()
     page.goto(f"{base_url}/scores")
-    # Edit Alice's score
+    page.fill('input[name="cup_id"]', str(cup["id"]))
+    page.fill('input[name="player_id"]', str(alice["id"]))
+    page.fill('input[name="score"]', "50")
+    page.click('button[type="submit"]')
+
+
+def test_edit_standalone_score(page, base_url):
+    _live_cup_with_standalone_score(page, base_url)
+    page.goto(f"{base_url}/scores")
     page.locator(".score-item", has_text="Alice").locator("text=Edit").click()
     assert page.locator("text=Edit Score").is_visible()
     page.fill('input[name="score"]', "200")
@@ -73,9 +98,20 @@ def test_edit_standalone_score(page, base_url):
 
 
 def test_delete_standalone_score(page, base_url):
-    _setup_cup_with_player(page, base_url)
+    _live_cup_with_standalone_score(page, base_url)
     page.goto(f"{base_url}/scores")
     count_before = page.locator(".score-item").count()
-    page.locator(".score-item", has_text="Bob").locator("button.delete").click()
-    count_after = page.locator(".score-item").count()
-    assert count_after == count_before - 1
+    page.locator(".score-item", has_text="Alice").locator("button.delete").click()
+    page.wait_for_load_state()
+    assert page.locator(".score-item").count() == count_before - 1
+
+
+def test_a_completed_cups_scores_have_no_actions(page, base_url):
+    """The server refuses edits to a finished cup's scores (#63), so the page
+    doesn't offer them."""
+    _setup_cup_with_player(page, base_url)
+    page.goto(f"{base_url}/scores")
+    alice = page.locator(".score-item", has_text="Alice")
+    assert alice.is_visible()
+    assert alice.locator("text=Edit").count() == 0
+    assert alice.locator("button.delete").count() == 0

@@ -170,10 +170,22 @@
 
 <script src="{{ url_for('static', filename='js/photo_score.js') }}"></script>
 <script>
-    document.getElementById("tz-offset").value = new Date().getTimezoneOffset();
+    // tz_offset is the offset AT THE ENTERED DATE, not today's (#118): a cup
+    // dated across a DST change from today would otherwise shift an hour. A
+    // datetime-local value without a zone parses as local time.
+    var tzOffsetInput = document.getElementById("tz-offset");
+    var cupDateInput = document.getElementById("cup-date");
+    function offsetForEnteredDate() {
+        var entered = new Date(cupDateInput.value);
+        return isNaN(entered) ? new Date().getTimezoneOffset() : entered.getTimezoneOffset();
+    }
     var now = new Date();
     now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-    document.getElementById("cup-date").value = now.toISOString().slice(0, 16);
+    cupDateInput.value = now.toISOString().slice(0, 16);
+    tzOffsetInput.value = offsetForEnteredDate();
+    document.getElementById("cup-form").addEventListener("submit", function() {
+        tzOffsetInput.value = offsetForEnteredDate();
+    });
 
     // Direct /cups/new cups have no edition picker and default to Wii.
     initPhotoScore({
@@ -189,7 +201,7 @@
 
     var allPlayers = [
         {% for p in all_players %}
-        { id: {{ p.id }}, name: "{{ p.name }}", line: {{ p.line }}, hasLine: {{ p.has_line|int }} }{% if not loop.last %},{% endif %}
+        { id: {{ p.id }}, name: {{ p.name|tojson }}, line: {{ p.line }}, hasLine: {{ p.has_line|int }} }{% if not loop.last %},{% endif %}
         {% endfor %}
     ];
 
@@ -459,13 +471,15 @@
                 ? '<input type="number" name="lines[]" value="' + player.line + '" class="line-input"><input type="number" name="line_scores[]" placeholder="Line" class="line-score-input">'
                 : '<input type="hidden" name="lines[]" value="0">';
             div.innerHTML =
-                '<span class="score-name">' + player.name + '</span>' +
+                '<span class="score-name"></span>' +
                 '<span class="score-place"></span>' +
                 '<input type="hidden" name="player_ids[]" value="' + pid + '">' +
                 '<input type="number" name="scores[]" placeholder="' + (player.hasLine ? 'Raw' : 'Pts') + '" min="0" class="score-input">' +
                 lineHtml +
                 '<label class="tb-wrapper disabled"><input type="checkbox" name="tiebreakers[]" value="' + pid + '" disabled> TB</label>' +
                 '<button type="button" class="remove-btn" title="Remove player">&times;</button>';
+            // The name is set as text, never parsed as HTML (#87).
+            div.querySelector(".score-name").textContent = player.name;
             container.appendChild(div);
             attachRowHandlers(div);
         }

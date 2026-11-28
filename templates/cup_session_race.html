@@ -298,8 +298,13 @@
         <button id="voto-btn" class="btn btn-secondary" disabled>Voto</button>
         <select id="manual-override">
             <option value="">Manual override...</option>
+            {# Only courses not yet played on this console (#97): the same
+               per-console filter as the wheel, so the override can't offer
+               what next-race refuses. The value stays the COURSES index. #}
             {% for course in all_courses %}
+            {% if course not in played_maps %}
             <option value="{{ loop.index0 }}">{{ course }} ({{ loop.index }})</option>
+            {% endif %}
             {% endfor %}
         </select>
         <button id="mute-btn" class="btn btn-ghost btn-sm" aria-label="Toggle sound" aria-pressed="false">🔊</button>
@@ -885,7 +890,17 @@
 
         var nrConfirmBtn = document.getElementById("next-race-confirm-btn");
         if (nrConfirmBtn) {
+            // A page restored from the back/forward cache (or Firefox's
+            // form-state restore) can come back with Confirm still disabled
+            // from the submit that navigated away. Every show starts fresh.
+            window.addEventListener("pageshow", function() {
+                nrConfirmBtn.disabled = false;
+            });
             nrConfirmBtn.addEventListener("click", function() {
+                // One POST per confirm (#97): a double-click used to fire two
+                // and could record the same course twice.
+                if (nrConfirmBtn.disabled) return;
+                nrConfirmBtn.disabled = true;
                 closeModal("next-race-modal");
                 fetch("/cup-session/" + CUP_ID + "/next-race", {
                     method: "POST",
@@ -901,6 +916,7 @@
                         // correctly rejects the off-half course, and without a
                         // reload the page would sit here failing forever.
                         // Reloading re-renders the correct console's wheel.
+                        nrConfirmBtn.disabled = false;
                         alert(data.error);
                         window.location.reload();
                         return;
@@ -919,6 +935,7 @@
                     // dead-end the error-response reload above removes, via a
                     // different failure path. Reload so the page re-syncs with
                     // whatever the server actually recorded.
+                    nrConfirmBtn.disabled = false;
                     window.location.reload();
                 });
             });

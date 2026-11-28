@@ -1,3 +1,5 @@
+import re
+
 from app import validate_scores
 from db import get_connection
 from helpers import create_player, create_score, start_inprogress_cup
@@ -245,3 +247,67 @@ def test_standalone_score_edit_uses_current_line(client):
     # Line_score recalculated with current line (15), not original (0)
     assert score["line"] == 15
     assert score["line_score"] == 95  # 80 + 15
+
+
+# --- /scores offers actions only where the server accepts them (#63) ---
+
+
+def _row_actions(html):
+    """{player name: [action urls]} for each row on /scores."""
+    rows = {}
+    for item in re.findall(r'<li class="list-item score-item">(.*?)</li>', html, re.S):
+        name = re.search(r'<span class="list-title">\s*(\S+)', item).group(1)
+        rows[name] = re.findall(r'(?:href|action)="(/scores/\d+/(?:edit|delete))"', item)
+    return rows
+
+
+def test_scores_page_offers_actions_only_on_the_live_cup(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    # A finished manual cup holding Bob's score...
+    client.post(
+        "/cups",
+        data={"date": "2026-03-15T20:00", "player_ids[]": ["2"], "scores[]": ["40"], "lines[]": ["0"]},
+    )
+    # ...and a live cup holding a standalone score for Alice.
+    cup_id = start_inprogress_cup(client, ("1", "2"))
+    create_score(client, cup_id=cup_id, player_id=1, score=50)
+
+    rows = _row_actions(client.get("/scores").data.decode())
+
+    assert len(rows["Alice"]) == 2  # edit + delete
+    assert rows["Bob"] == []
+
+
+def test_create_score_rejects_a_negative_score(client):
+    """Same rule as the cup forms (#91): a score is never negative."""
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    cup_id = start_inprogress_cup(client, ("1", "2"))
+    response = create_score(client, cup_id=cup_id, player_id=1, score=-5)
+    assert b"negative" in response.data
+    conn = get_connection()
+    n = conn.execute("SELECT COUNT(*) AS n FROM scores").fetchone()["n"]
+    conn.close()
+    assert n == 0
+
+
+def test_create_score_accepts_zero(client):
+    create_player(client, "Alice")
+    cup_id = start_inprogress_cup(client, ("1",))
+    create_score(client, cup_id=cup_id, player_id=1, score=0)
+    conn = get_connection()
+    row = conn.execute("SELECT score FROM scores").fetchone()
+    conn.close()
+    assert row["score"] == 0
+
+
+def test_update_score_rejects_a_negative_score(client):
+    """Same rule as POST /scores (#91), on the edit door."""
+    setup_cup_with_players(client)  # live cup, Alice's score is id 1 (50)
+    response = client.post("/scores/1/edit", data={"score": "-5"}, follow_redirects=True)
+    assert b"negative" in response.data
+    conn = get_connection()
+    row = conn.execute("SELECT score FROM scores WHERE id = 1").fetchone()
+    conn.close()
+    assert row["score"] == 50

@@ -1,7 +1,10 @@
+import html as html_lib
 import json
+import re
 
 from db import get_connection
 from helpers import create_cup, create_player
+from maps import courses_for
 
 
 def _create_session(client, player_ids=None, edition=None):
@@ -755,14 +758,15 @@ def test_next_race_404_for_completed_cup(client):
     assert response.status_code == 404
 
 
-def test_next_race_allows_duplicate_map_name(client):
-    """Manual override can play the same map twice — only race_number is unique per cup."""
+def test_next_race_rejects_duplicate_map_name(client):
+    """A course already played on this console can't be recorded again (#97),
+    whether it comes from the manual override or a double-click."""
     _setup_players(client)
     _create_session(client, ["1", "2"])
     client.post("/cup-session/1/next-race", json={"map": "Coconut Mall"})
     response = client.post("/cup-session/1/next-race", json={"map": "Coconut Mall"})
-    data = json.loads(response.data)
-    assert data["race_number"] == 2
+    assert response.status_code == 400
+    assert "already played" in json.loads(response.data)["error"]
 
 
 # =============================================================================
@@ -1441,3 +1445,44 @@ def test_stale_veto_forfeit_flashes_on_race_page(client):
     _record_race(client, 1, "Rainbow Road")  # triggers forfeit + flash
     page = client.get("/cup-session/1").get_data(as_text=True)
     assert "Stale veto forfeit" in page
+
+
+def _override_options(html):
+    """The course names the race page's manual-override dropdown offers."""
+    select = re.search(r'<select id="manual-override">(.*?)</select>', html, re.S).group(1)
+    return [
+        html_lib.unescape(re.sub(r" \(\d+\)$", "", name.strip()))
+        for name in re.findall(r'<option value="\d+">(.*?)</option>', select, re.S)
+    ]
+
+
+def test_manual_override_omits_courses_already_played(client):
+    """The override offers only what next-race accepts (#97)."""
+    _setup_players(client)
+    _create_session(client, ["1", "2"])
+    before = _override_options(client.get("/cup-session/1").data.decode())
+    assert before == courses_for("wii")
+
+    client.post("/cup-session/1/next-race", json={"map": "Coconut Mall"})
+
+    after = _override_options(client.get("/cup-session/1").data.decode())
+    assert "Coconut Mall" not in after
+    assert len(after) == len(before) - 1
+
+
+def test_manual_override_keeps_a_shared_name_on_the_other_console(client, monkeypatch):
+    """Per console: Wii Rainbow Road played in block 1 leaves MK8DX Rainbow Road on offer."""
+    import app as appmod
+
+    monkeypatch.setattr(appmod, "flip_first_console", lambda: "wii")
+    _setup_players(client)
+    _create_session(client, ["1", "2"], edition="mixed")
+    for course in ["Rainbow Road", "Coconut Mall"]:
+        client.post("/cup-session/1/next-race", json={"map": course})
+
+    options = _override_options(client.get("/cup-session/1").data.decode())
+    assert "Rainbow Road" in options
+
+    client.post("/cup-session/1/next-race", json={"map": "Rainbow Road"})
+    options = _override_options(client.get("/cup-session/1").data.decode())
+    assert "Rainbow Road" not in options

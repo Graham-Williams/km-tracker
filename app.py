@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
@@ -20,7 +21,7 @@ from collections import Counter
 import jwt
 from jwt.algorithms import RSAAlgorithm
 from dotenv import load_dotenv
-from werkzeug.exceptions import BadRequest
+from werkzeug.exceptions import BadRequest, NotFound
 from flask import (
     Flask,
     Response,
@@ -820,7 +821,9 @@ def handle_overflow(error):
     # Belt-and-suspenders for issue #46: an oversized integer that slips past
     # the bounded path converter (e.g. an int form field bound into a query)
     # raises OverflowError. Treat it as a not-found/bad-request rather than 500.
-    abort(404)
+    # RETURN the 404 (#89): abort() raised inside an errorhandler isn't
+    # re-dispatched by Flask, so it became a 500.
+    return NotFound().get_response()
 
 
 def resolve_db_path(staging, env):
@@ -872,6 +875,49 @@ def format_cup_date(dt):
     return f"{dt.year:04d}-{dt:%m-%d %H:%M:%S}"
 
 
+# JS getTimezoneOffset() never exceeds ±14 h; a full day is a safe ceiling.
+MAX_TZ_OFFSET_MINUTES = 1440
+# cups.date is compared and sorted as text, so only plausible years are stored.
+MIN_CUP_YEAR = 2000
+MAX_CUP_YEAR = 2100
+
+
+def parse_tz_offset(raw):
+    """The browser's tz_offset (minutes, UTC minus local) as an int (#90).
+
+    Blank means 0 (the date is taken as UTC). Raises InvalidInput on a
+    non-number or anything beyond ±MAX_TZ_OFFSET_MINUTES: an unbounded offset
+    shifted the date by years and stored rows like '128-10-08 23:20:00'.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return 0
+    try:
+        minutes = int(raw)
+    except ValueError:
+        raise InvalidInput("Invalid date format.")
+    if not (-MAX_TZ_OFFSET_MINUTES <= minutes <= MAX_TZ_OFFSET_MINUTES):
+        raise InvalidInput("Timezone offset is out of range.")
+    return minutes
+
+
+def local_date_to_utc(date_str, tz_offset_raw):
+    """A datetime-local form value plus tz_offset as the stored UTC date
+    string. Raises InvalidInput for a malformed date, an out-of-range offset,
+    or a resulting year outside MIN_CUP_YEAR..MAX_CUP_YEAR (#90)."""
+    try:
+        local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        raise InvalidInput("Invalid date format.")
+    try:
+        utc_dt = local_dt + timedelta(minutes=parse_tz_offset(tz_offset_raw))
+    except OverflowError:
+        utc_dt = None
+    if utc_dt is None or not (MIN_CUP_YEAR <= utc_dt.year <= MAX_CUP_YEAR):
+        raise InvalidInput(f"Date must be between {MIN_CUP_YEAR} and {MAX_CUP_YEAR}.")
+    return format_cup_date(utc_dt)
+
+
 def default_roster_players(conn):
     """Players preselected on the new-cup forms: the roster of the last cup.
 
@@ -911,7 +957,7 @@ def default_roster_players(conn):
 def get_in_progress_cup():
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id FROM cups WHERE status = 'in_progress' LIMIT 1"
+        "SELECT id FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL LIMIT 1"
     ).fetchone()
     conn.close()
     return cup
@@ -921,6 +967,39 @@ def get_in_progress_cup():
 def index():
     in_progress = get_in_progress_cup()
     return render_template("index.html", in_progress_cup=in_progress)
+
+
+MAX_PLAYER_NAME_LENGTH = 30
+
+
+_NAME_BREAKING_CATEGORIES = ("Cc", "Zl", "Zp")
+
+
+def clean_player_name(raw, current=None):
+    """A submitted player name, ready to store (#87).
+
+    Each run of control characters and Unicode line/paragraph separators (a
+    newline or U+2028 in a name broke the inline JS on the cup forms) becomes
+    one space, so "tab<TAB>name" reads "tab name"; then the name is trimmed.
+    Format characters (Cf) are kept: emoji ZWJ sequences need them.
+    Raises InvalidInput for an empty result, or for one over
+    MAX_PLAYER_NAME_LENGTH (the cap the forms' maxlength implies) unless it is
+    the player's `current` name unchanged: a legacy long name mustn't block
+    editing that player's line.
+    """
+    parts = []
+    for ch in raw or "":
+        if unicodedata.category(ch) in _NAME_BREAKING_CATEGORIES:
+            if parts and parts[-1] != " ":
+                parts.append(" ")
+        else:
+            parts.append(ch)
+    name = "".join(parts).strip()
+    if not name:
+        raise InvalidInput("Name cannot be empty.")
+    if len(name) > MAX_PLAYER_NAME_LENGTH and name != current:
+        raise InvalidInput(f"Name must be {MAX_PLAYER_NAME_LENGTH} characters or fewer.")
+    return name
 
 
 def parse_default_character(form, field, edition):
@@ -954,9 +1033,10 @@ def players():
 
 @app.route("/players", methods=["POST"])
 def create_player():
-    name = request.form.get("name", "").strip()
-    if not name:
-        flash("Name cannot be empty.")
+    try:
+        name = clean_player_name(request.form.get("name"))
+    except InvalidInput as e:
+        flash(str(e))
         return redirect(url_for("players"))
     has_line = request.form.get("has_line") == "on"
     try:
@@ -1005,15 +1085,16 @@ def edit_player(player_id):
 def update_player(player_id):
     conn = get_connection()
     player = conn.execute(
-        "SELECT id FROM players WHERE id = ?", (player_id,)
+        "SELECT id, name FROM players WHERE id = ?", (player_id,)
     ).fetchone()
     if player is None:
         conn.close()
         abort(404)
-    name = request.form.get("name", "").strip()
-    if not name:
+    try:
+        name = clean_player_name(request.form.get("name"), current=player["name"])
+    except InvalidInput as e:
         conn.close()
-        flash("Name cannot be empty.")
+        flash(str(e))
         return redirect(url_for("edit_player", player_id=player_id))
     has_line = request.form.get("has_line") == "on"
     line = request.form.get("line", "0").strip()
@@ -1022,6 +1103,10 @@ def update_player(player_id):
     except ValueError:
         conn.close()
         flash("Line must be a number.")
+        return redirect(url_for("edit_player", player_id=player_id))
+    if not (-MAX_LINE <= line <= MAX_LINE):
+        conn.close()
+        flash(LINE_RANGE_MSG)
         return redirect(url_for("edit_player", player_id=player_id))
     if not has_line:
         line = 0
@@ -1160,15 +1245,9 @@ def create_cup():
 
     if date_str:
         try:
-            local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
-            if tz_offset:
-                offset_minutes = int(tz_offset)
-                utc_dt = local_dt + timedelta(minutes=offset_minutes)
-            else:
-                utc_dt = local_dt
-            date_utc = format_cup_date(utc_dt)
-        except (ValueError, OverflowError):
-            flash("Invalid date format.")
+            date_utc = local_date_to_utc(date_str, tz_offset)
+        except InvalidInput as e:
+            flash(str(e))
             return redirect(url_for("cups"))
     else:
         # Second precision (not :00) so same-minute auto-dated cups don't collide
@@ -1184,6 +1263,11 @@ def create_cup():
         flash("A cup must have at least one player with a score.")
         return redirect(url_for("new_cup"))
 
+    conn = get_connection()
+    try:
+        zero_lines_for_lineless_players(conn, scores_data)
+    finally:
+        conn.close()
     for s in scores_data:
         s["line_score"] = s["score"] + s["line"]
     lines_by_id = {s["player_id"]: s["line"] for s in scores_data}
@@ -1238,7 +1322,10 @@ def create_cup():
 def edit_cup(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, game_edition, first_edition FROM cups WHERE id = ? AND deleted_at IS NULL",
+        # Only a finished cup is edited here: a live cup is played from its
+        # session page (#120) and a cancelled cup has no scores to edit (#129).
+        "SELECT id, date, notes, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -1291,11 +1378,23 @@ def edit_cup(cup_id):
 def update_cup(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, game_edition, first_edition FROM cups "
+        "SELECT id, status, game_edition, first_edition FROM cups "
         "WHERE id = ? AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
+        conn.close()
+        abort(404)
+    if cup["status"] == "in_progress":
+        # A live cup's scores are written once, by the completion form (#120).
+        # Scores written here would sit on the in-progress cup until completion
+        # overwrote them. The edit page isn't linked for a live cup; this
+        # catches a direct POST, writing nothing.
+        conn.close()
+        flash("This cup is still in progress. Finish it from the cup session.")
+        return redirect(url_for("cup_session_race", cup_id=cup_id))
+    if cup["status"] != "completed":
+        # A cancelled cup carries no scores (#129); writing some here broke that.
         conn.close()
         abort(404)
 
@@ -1309,16 +1408,10 @@ def update_cup(cup_id):
         return redirect(url_for("edit_cup", cup_id=cup_id))
 
     try:
-        local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
-        if tz_offset:
-            offset_minutes = int(tz_offset)
-            utc_dt = local_dt + timedelta(minutes=offset_minutes)
-        else:
-            utc_dt = local_dt
-        date_utc = format_cup_date(utc_dt)
-    except (ValueError, OverflowError):
+        date_utc = local_date_to_utc(date_str, tz_offset)
+    except InvalidInput as e:
         conn.close()
-        flash("Invalid date format.")
+        flash(str(e))
         return redirect(url_for("edit_cup", cup_id=cup_id))
 
     try:
@@ -1343,6 +1436,7 @@ def update_cup(cup_id):
         # Switch (mk8dx) cups are lineless — drop any submitted line (incl. from
         # the add-player path) before validation or storage.
         zero_lines_if_lineless(conn, cup_id, scores_data)
+        zero_lines_for_lineless_players(conn, scores_data)
         for s in scores_data:
             s["line_score"] = s["score"] + s["line"]
         lines_by_id = {s["player_id"]: s["line"] for s in scores_data}
@@ -1363,10 +1457,17 @@ def update_cup(cup_id):
     clear_blocks_if_not_mixed(cup, scores_data)
 
     try:
-        conn.execute(
-            "UPDATE cups SET date = ?, notes = ? WHERE id = ?",
+        # The status test sits in the UPDATE too, and the scores are written
+        # only when it hit the row, so a cup whose status changed since the
+        # check above takes nothing.
+        result = conn.execute(
+            "UPDATE cups SET date = ?, notes = ? "
+            "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
             (date_utc, notes, cup_id),
         )
+        if result.rowcount == 0:
+            conn.rollback()
+            abort(404)
         # Empty here means the cup had no scores at the guard above; skip the
         # DELETE so scores a concurrent request saved since then survive.
         if scores_data:
@@ -1384,12 +1485,24 @@ def update_cup(cup_id):
 def delete_cup(cup_id):
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_connection()
-    conn.execute(
-        "UPDATE cups SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-        (now_utc, cup_id),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        # Never soft-delete a live cup (#71): it would vanish from /cups while
+        # still holding the app-wide in-progress slot, and completing it later
+        # would shift players.line from a cup nobody can see. The status test
+        # sits in the UPDATE itself so a cup started meanwhile can't slip past.
+        cursor = conn.execute(
+            "UPDATE cups SET deleted_at = ? "
+            "WHERE id = ? AND deleted_at IS NULL AND status != 'in_progress'",
+            (now_utc, cup_id),
+        )
+        if cursor.rowcount == 0 and conn.execute(
+            "SELECT 1 FROM cups WHERE id = ? AND deleted_at IS NULL AND status = 'in_progress'",
+            (cup_id,),
+        ).fetchone():
+            flash("A cup in progress can't be deleted. Cancel it from the cup session instead.")
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("cups"))
 
 
@@ -1466,6 +1579,17 @@ def checked_line_score(score, line):
 # can't force us to iterate/parse an enormous number of rows.
 MAX_SCORE_ROWS = 50
 
+# A player's line is a small handicap (it moves by 3 per 3-player cup). Bound
+# it on every write so the +3/-3 adjustment can never overflow SQLite's
+# INTEGER and an absurd value can't be stored (#89).
+MAX_LINE = 999
+LINE_RANGE_MSG = f"Lines must be between -{MAX_LINE} and {MAX_LINE}."
+
+# A cup total (or a mixed cup's per-console half) is points earned, never
+# negative (#91). Only the lower bound is enforced: the upper bound depends on
+# how many races were played and is left to the people entering scores.
+NEGATIVE_SCORE_MSG = "Scores can't be negative."
+
 
 def parse_scores_from_form(form):
     """Extract score data from form submission.
@@ -1503,16 +1627,21 @@ def parse_scores_from_form(form):
             continue
         line_val = 0
         if i < len(lines) and lines[i].strip() != "":
-            # Lenient: an unparseable / out-of-range line is treated as no line.
+            # Lenient: an unparseable line is treated as no line. A number
+            # outside ±MAX_LINE is rejected (#89).
             try:
-                line_val = parse_int_field(lines[i].strip())
+                line_val = int(lines[i].strip())
             except ValueError:
                 line_val = 0
+            if not (-MAX_LINE <= line_val <= MAX_LINE):
+                raise InvalidInput(LINE_RANGE_MSG)
         try:
             player_id = parse_int_field(pid)
             score = parse_int_field(raw)
         except ValueError:
             raise InvalidInput("Player IDs and scores must be valid whole numbers.")
+        if score < 0:
+            raise InvalidInput(NEGATIVE_SCORE_MSG)
         # Validate the SUM (score + line) up front; it's what gets bound to the
         # line_score column and can overflow even when both operands are in range.
         checked_line_score(score, line_val)
@@ -1621,6 +1750,8 @@ def parse_block_scores_from_form(form, scores_data):
             block2 = parse_int_field(b2_raw)
         except ValueError:
             raise InvalidInput("Player IDs and scores must be valid whole numbers.")
+        if block1 < 0 or block2 < 0:
+            raise InvalidInput(NEGATIVE_SCORE_MSG)
         total = block1 + block2
         if not (SQLITE_MIN_INT <= total <= SQLITE_MAX_INT):
             raise InvalidInput("Block scores add up out of range.")
@@ -1785,6 +1916,29 @@ def zero_lines_if_lineless(conn, cup_id, scores_data):
         s["line_score"] = s["score"]
 
 
+def zero_lines_for_lineless_players(conn, scores_data):
+    """Force line = 0 for every player whose players.has_line is 0 (#79).
+
+    The forms render a line input only for has_line players, so a line for
+    anyone else is a crafted POST. The player's flag is authoritative, the same
+    way zero_lines_if_lineless makes the cup's edition authoritative. Runs
+    before line_score is computed.
+    """
+    if not scores_data:
+        return
+    ids = [s["player_id"] for s in scores_data]
+    placeholders = ",".join("?" * len(ids))
+    lined = {
+        r["id"]
+        for r in conn.execute(
+            f"SELECT id FROM players WHERE has_line = 1 AND id IN ({placeholders})", ids
+        ).fetchall()
+    }
+    for s in scores_data:
+        if s["player_id"] not in lined:
+            s["line"] = 0
+
+
 def apply_line_adjustments(conn, cup_id, scores_data):
     """Apply line adjustments for a 3-player Wii cup.
 
@@ -1841,7 +1995,9 @@ def apply_line_adjustments(conn, cup_id, scores_data):
             delta = 3
 
         line_before = player_line_by_id[s["player_id"]]
-        line_after = line_before + delta
+        # Clamped to the same ±MAX_LINE bound the forms enforce (#89), or the
+        # player's next completion/edit would refuse their own line.
+        line_after = max(-MAX_LINE, min(MAX_LINE, line_before + delta))
         conn.execute("UPDATE players SET line = ? WHERE id = ?", (line_after, s["player_id"]))
         conn.execute(
             "INSERT INTO line_changes (cup_id, player_id, line_before, line_after) VALUES (?, ?, ?, ?)",
@@ -1883,7 +2039,9 @@ def new_cup():
 def scores():
     conn = get_connection()
     rows = conn.execute(
-        "SELECT s.id, s.score, s.line_score, s.won_tiebreaker, p.name AS player_name, c.date AS cup_date "
+        "SELECT s.id, s.score, s.line_score, s.won_tiebreaker, p.name AS player_name, c.date AS cup_date, "
+        # Edit/Delete render only where update_score/delete_score accept them (#63).
+        "(c.status = 'in_progress' AND c.deleted_at IS NULL) AS editable "
         "FROM scores s "
         "JOIN players p ON s.player_id = p.id "
         "JOIN cups c ON s.cup_id = c.id "
@@ -1910,6 +2068,9 @@ def create_score():
         score = parse_int_field(score)
     except ValueError:
         flash("Cup, player, and score must be valid whole numbers.")
+        return redirect(url_for("scores"))
+    if score < 0:
+        flash(NEGATIVE_SCORE_MSG)
         return redirect(url_for("scores"))
 
     conn = get_connection()
@@ -1965,6 +2126,27 @@ def create_score():
     return redirect(url_for("scores"))
 
 
+SCORE_MODIFY_NOT_IN_PROGRESS_MSG = (
+    "Scores can only be modified on a cup that is currently in progress."
+)
+
+# WHERE fragment for a statement on `scores`: true only while the row's cup is
+# live (in progress, not soft-deleted). Lets the score edit/delete writes carry
+# their own guard, closing the gap between the friendly check and the write.
+_CUP_IN_PROGRESS_SQL = (
+    "EXISTS (SELECT 1 FROM cups WHERE cups.id = scores.cup_id "
+    "AND cups.deleted_at IS NULL AND cups.status = 'in_progress')"
+)
+
+
+def cup_accepts_score_writes(conn, cup_id):
+    """True when the cup is in progress and not soft-deleted (#40, #63)."""
+    cup = conn.execute(
+        "SELECT status, deleted_at FROM cups WHERE id = ?", (cup_id,)
+    ).fetchone()
+    return cup is not None and cup["deleted_at"] is None and cup["status"] == "in_progress"
+
+
 @app.route("/scores/<int:score_id>/edit")
 def edit_score(score_id):
     conn = get_connection()
@@ -2002,8 +2184,20 @@ def update_score(score_id):
         conn.close()
         flash("Score must be a valid whole number.")
         return redirect(url_for("edit_score", score_id=score_id))
+    if score_int < 0:
+        conn.close()
+        flash(NEGATIVE_SCORE_MSG)
+        return redirect(url_for("edit_score", score_id=score_id))
 
     try:
+        # Same cup-state guard as create_score (issues #40, #63): placements and
+        # line adjustments are computed at completion, so rewriting a score on a
+        # completed/cancelled/deleted cup silently corrupts its standings (and
+        # clears won_tiebreaker). Only the live cup's scores are editable here;
+        # a finished cup is edited through /cups/<id>/edit.
+        if not cup_accepts_score_writes(conn, existing["cup_id"]):
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
         player = conn.execute(
             "SELECT line FROM players WHERE id = ?", (existing["player_id"],)
         ).fetchone()
@@ -2021,11 +2215,17 @@ def update_score(score_id):
         # only knows the total, so keeping the old halves would leave
         # block1 + block2 != score — a breakdown that lies about the number
         # beside it is worse than no breakdown.
-        conn.execute(
+        # The guard is repeated inside the write (as in create_score, #52) so a
+        # cup completed between the check above and this UPDATE is untouched.
+        cursor = conn.execute(
             "UPDATE scores SET score = ?, line = ?, line_score = ?, won_tiebreaker = ?, "
-            "block1_score = NULL, block2_score = NULL WHERE id = ?",
+            "block1_score = NULL, block2_score = NULL WHERE id = ? AND " + _CUP_IN_PROGRESS_SQL,
             (score_int, player_line, line_score_val, won_tiebreaker or None, score_id),
         )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
         conn.commit()
     finally:
         conn.close()
@@ -2035,9 +2235,27 @@ def update_score(score_id):
 @app.route("/scores/<int:score_id>/delete", methods=["POST"])
 def delete_score(score_id):
     conn = get_connection()
-    conn.execute("DELETE FROM scores WHERE id = ?", (score_id,))
-    conn.commit()
-    conn.close()
+    try:
+        existing = conn.execute(
+            "SELECT cup_id FROM scores WHERE id = ?", (score_id,)
+        ).fetchone()
+        if existing is None:
+            return redirect(url_for("scores"))
+        # Same guard as update_score (#63): deleting a finalized score drops a
+        # completed cup below its player count while it stays 'completed'.
+        if not cup_accepts_score_writes(conn, existing["cup_id"]):
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
+        cursor = conn.execute(
+            "DELETE FROM scores WHERE id = ? AND " + _CUP_IN_PROGRESS_SQL, (score_id,)
+        )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("scores"))
 
 
@@ -2246,6 +2464,24 @@ def apply_stale_veto_forfeit(conn, cup_id):
     return [r["name"] for r in rows]
 
 
+def json_object_body():
+    """Parse the request body as a JSON object, for the fetch() endpoints.
+
+    Returns (data, None), or (None, error_response) for anything that isn't a
+    JSON object: a wrong content type, malformed JSON, a valid non-object body
+    such as "x", 5 or [1] (#128), or a body nested deeply enough that the
+    stdlib parser raises RecursionError, which get_json(silent=True) does not
+    catch (#88). Every case is a clean 400 with a JSON error, never a 500.
+    """
+    try:
+        data = request.get_json(silent=True)
+    except RecursionError:
+        data = None
+    if not isinstance(data, dict):
+        return None, (jsonify({"error": "JSON body required"}), 400)
+    return data, None
+
+
 @app.route("/cup-session/new")
 def cup_session_new():
     in_progress = get_in_progress_cup()
@@ -2311,14 +2547,15 @@ def cup_session_create():
         cursor = conn.execute(
             "INSERT INTO cups (date, status, game_edition, first_edition) "
             "SELECT ?, 'in_progress', ?, ? "
-            "WHERE NOT EXISTS (SELECT 1 FROM cups WHERE status = 'in_progress')",
+            "WHERE NOT EXISTS (SELECT 1 FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL)",
             (date_utc, edition, first_edition),
         )
         if cursor.rowcount == 0:
             # Lost the race: another request started a cup in the gap. Redirect
             # to the existing in-progress cup rather than creating a second one.
             existing = conn.execute(
-                "SELECT id FROM cups WHERE status = 'in_progress' ORDER BY id DESC LIMIT 1"
+                "SELECT id FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL "
+                "ORDER BY id DESC LIMIT 1"
             ).fetchone()
             conn.rollback()
             flash("A cup is already in progress.")
@@ -2345,7 +2582,7 @@ def _get_cup_session(cup_id):
     conn = get_connection()
     cup = conn.execute(
         "SELECT id, date, notes, status, voto_count, game_edition, first_edition "
-        "FROM cups WHERE id = ? AND status = 'in_progress'",
+        "FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2452,7 +2689,8 @@ def cup_session_race(cup_id):
 def cup_session_spin(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, status, game_edition, first_edition FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id, status, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2489,13 +2727,16 @@ def cup_session_spin(cup_id):
 
 @app.route("/cup-session/<int:cup_id>/half-veto", methods=["POST"])
 def cup_session_half_veto(cup_id):
-    data = request.get_json()
-    player_id = data.get("player_id") if data else None
+    data, error = json_object_body()
+    if error:
+        return error
+    player_id = data.get("player_id")
 
     conn = get_connection()
     try:
         cup = conn.execute(
-            "SELECT id FROM cups WHERE id = ? AND status = 'in_progress'", (cup_id,)
+            "SELECT id FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
+            (cup_id,),
         ).fetchone()
         if cup is None:
             return jsonify({"error": "Cup not found"}), 404
@@ -2539,7 +2780,7 @@ def cup_session_half_veto(cup_id):
 def cup_session_voto(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2560,8 +2801,10 @@ def cup_session_voto(cup_id):
 
 @app.route("/cup-session/<int:cup_id>/next-race", methods=["POST"])
 def cup_session_next_race(cup_id):
-    data = request.get_json()
-    map_name = data.get("map") if data else None
+    data, error = json_object_body()
+    if error:
+        return error
+    map_name = data.get("map")
     # Must be a non-empty string: a non-scalar (list/dict) would raise
     # sqlite3.InterfaceError when bound as a parameter.
     if not isinstance(map_name, str) or not map_name.strip():
@@ -2569,7 +2812,8 @@ def cup_session_next_race(cup_id):
 
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, game_edition, first_edition FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2579,9 +2823,10 @@ def cup_session_next_race(cup_id):
     # Order matters: the race NUMBER decides which console this race is on for a
     # mixed cup, so the count/cap check must run BEFORE the course check (it used
     # to be the other way round, when every race shared one track list).
-    race_count = conn.execute(
-        "SELECT COUNT(*) as cnt FROM races WHERE cup_id = ?", (cup_id,)
-    ).fetchone()["cnt"]
+    races = conn.execute(
+        "SELECT race_number, map FROM races WHERE cup_id = ?", (cup_id,)
+    ).fetchall()
+    race_count = len(races)
 
     if race_count >= MAX_RACES:
         conn.close()
@@ -2596,6 +2841,13 @@ def cup_session_next_race(cup_id):
     if map_name not in courses_for_race(cup, race_number):
         conn.close()
         return jsonify({"error": "Invalid course for this edition"}), 400
+
+    # No repeats within a cup, per console (#97): the same filter the wheel
+    # applies in cup_session_spin, so a double-click or a crafted POST can't
+    # record a course the wheel would never offer.
+    if map_name in played_maps_for_edition(cup, races, race_edition(cup, race_number)):
+        conn.close()
+        return jsonify({"error": "That course was already played in this cup"}), 400
 
     try:
         conn.execute(
@@ -2631,12 +2883,12 @@ def cup_session_next_race(cup_id):
 def cup_session_complete(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, status, voto_count, game_edition, first_edition FROM cups WHERE id = ?",
+        "SELECT id, date, notes, status, voto_count, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
-    if cup is None:
-        abort(404)
-    if cup["status"] not in ("in_progress", "completed"):
+    if cup is None or cup["status"] not in ("in_progress", "completed"):
+        conn.close()
         abort(404)
 
     players = conn.execute(
@@ -2715,7 +2967,8 @@ def cup_session_complete(cup_id):
 def cup_session_submit(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, status, game_edition, first_edition FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id, status, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2744,21 +2997,17 @@ def cup_session_submit(cup_id):
     notes = request.form.get("notes", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
-    # Parse date or keep existing
+    # Parse date or keep existing. A bad date or offset rejects the submit
+    # (#90) rather than being dropped silently.
     date_str = request.form.get("date", "").strip()
+    date_utc = None
     if date_str:
         try:
-            local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
-            if tz_offset:
-                offset_minutes = int(tz_offset)
-                utc_dt = local_dt + timedelta(minutes=offset_minutes)
-            else:
-                utc_dt = local_dt
-            date_utc = format_cup_date(utc_dt)
-        except (ValueError, OverflowError):
-            date_utc = None
-    else:
-        date_utc = None
+            date_utc = local_date_to_utc(date_str, tz_offset)
+        except InvalidInput as e:
+            conn.close()
+            flash(str(e))
+            return redirect(url_for("cup_session_complete", cup_id=cup_id))
 
     try:
         scores_data = parse_scores_from_form(request.form)
@@ -2830,6 +3079,7 @@ def cup_session_submit(cup_id):
     # Switch (mk8dx) cups are lineless — drop any submitted line before it can
     # reach validation or storage.
     zero_lines_if_lineless(conn, cup_id, scores_data)
+    zero_lines_for_lineless_players(conn, scores_data)
     for s in scores_data:
         s["line_score"] = s["score"] + s["line"]
     lines_by_id = {s["player_id"]: s["line"] for s in scores_data}
@@ -2867,12 +3117,14 @@ def cup_session_submit(cup_id):
         # can never be shifted twice and line_changes can't be duplicated.
         if date_utc:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, date = ?, status = 'completed' WHERE id = ? AND status = 'in_progress'",
+                "UPDATE cups SET notes = ?, date = ?, status = 'completed' "
+                "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
                 (notes, date_utc, cup_id),
             )
         else:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, status = 'completed' WHERE id = ? AND status = 'in_progress'",
+                "UPDATE cups SET notes = ?, status = 'completed' "
+                "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
                 (notes, cup_id),
             )
         if result.rowcount == 0:
@@ -2914,12 +3166,20 @@ def cup_session_submit(cup_id):
 @app.route("/cup-session/<int:cup_id>/cancel", methods=["POST"])
 def cup_session_cancel(cup_id):
     conn = get_connection()
-    conn.execute(
-        "UPDATE cups SET status = 'cancelled' WHERE id = ? AND status = 'in_progress'",
-        (cup_id,),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.execute(
+            "UPDATE cups SET status = 'cancelled' WHERE id = ? AND status = 'in_progress'",
+            (cup_id,),
+        )
+        if cursor.rowcount == 1:
+            # Only completed cups and the live cup carry scores (#129). A
+            # standalone POST /scores on the live cup would otherwise outlive
+            # the cancel (and block deleting that player). Same transaction as
+            # the status change, and only when this request made it.
+            conn.execute("DELETE FROM scores WHERE cup_id = ?", (cup_id,))
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("index"))
 
 
@@ -3156,9 +3416,9 @@ def upload_cup_block_photo(cup_id, block):
     """
     if block not in PHOTO_BLOCKS:
         return jsonify({"error": "Unknown photo block"}), 400
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "JSON body required"}), 400
+    data, error = json_object_body()
+    if error:
+        return error
     try:
         image = decode_photo(data.get("image"), data.get("mime_type"))
     except InvalidInput as e:
@@ -3651,9 +3911,9 @@ def extract_scores():
     if not extraction_enabled():
         return jsonify({"error": "extraction not configured"}), 503
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify({"error": "JSON body required"}), 400
+    data, error = json_object_body()
+    if error:
+        return error
 
     block, error = parse_photo_block(data)
     if error:

@@ -461,9 +461,33 @@ is generated in-process and the JWKS fetch is monkeypatched):
       so the sum can no longer 500 at bind time.
     - **F3** `update_cup` (empty/invalid date), `update_player` (empty name),
       and `update_score` (empty score) error paths now close their connection.
-    - **F4** `app.config["MAX_CONTENT_LENGTH"] = 256 KB` caps request bodies
-      (→ 413), and `parse_scores_from_form` rejects lists longer than
-      `MAX_SCORE_ROWS` (50) — oversized-input DoS flank.
+    - **F4** `app.config["MAX_CONTENT_LENGTH"]` caps request bodies (→ 413;
+      1 MB since the photo feature), and `parse_scores_from_form` rejects lists
+      longer than `MAX_SCORE_ROWS` (50) — oversized-input DoS flank.
+  - **JSON bodies (#128, #88):** every fetch() endpoint (`half-veto`,
+    `next-race`, `/cups/<id>/photo/<block>`, `/extract-scores`) parses its body
+    with `json_object_body()`, which returns a 400 `{"error": "JSON body
+    required"}` for a wrong content type, malformed JSON, a non-object body
+    (`"x"`, `5`, `true`, `[1]`, `null`) and a deeply nested body that makes the
+    stdlib parser raise `RecursionError`. New JSON endpoints should use it.
+  - **Player names (#87):** `clean_player_name()` (player create and edit)
+    turns each run of control characters and U+2028/U+2029 into one space
+    (keeping format characters, so emoji ZWJ sequences survive), trims, and
+    rejects an empty result or one over `MAX_PLAYER_NAME_LENGTH` (30, matching
+    the forms' `maxlength`) with a flash. The cap skips an unchanged name on
+    edit, so a legacy long name doesn't block editing that player's line. The cup forms embed names in inline JS as `{{ p.name|tojson }}`,
+    never `"{{ p.name }}"` (HTML escaping doesn't stop a newline or U+2028
+    ending the string), and the "Add a player" rows set the name with
+    `textContent`, never `innerHTML`: with `tojson` the JS string holds the
+    raw name. Covered by `test_player_name_with_line_breaks_keeps_the_inline_js_valid`
+    and the e2e `test_hostile_player_name_keeps_the_cup_forms_working`.
+  - **Line bounds + the overflow handler (#89):** a line is bounded to
+    ±`MAX_LINE` (999) on `POST /players/<id>/edit` and in `lines[]`
+    (`parse_scores_from_form` raises `InvalidInput(LINE_RANGE_MSG)`; a
+    non-numeric `lines[]` value is still leniently read as 0), so the ±3 line
+    adjustment can't overflow; `apply_line_adjustments` clamps the adjusted
+    line to the same bound. `handle_overflow` RETURNS a 404 response:
+    `abort()` inside an errorhandler isn't re-dispatched and became a 500.
 - `tests/test_session_flow_abuse.py` — out-of-order/double-submit session
   flows: double score submit (no duplicate scores / double line adjustments),
   acting on completed/cancelled cups, veto/race counters never exceed limits,
@@ -471,7 +495,7 @@ is generated in-process and the JWKS fetch is monkeypatched):
 - `tests/test_data_integrity.py` — regression tests for the data-integrity
   batch (issues #36/#39/#40/#41/#45); see "Data-integrity guards" below.
 
-### Data-integrity guards (issues #36, #39, #40, #41, #45, #78, #116)
+### Data-integrity guards (issues #36, #39, #40, #41, #45, #63, #71, #78, #79, #91, #97, #116, #120, #129)
 
 Stat-corrupting / crash holes found by `break-staging`, now guarded. These are
 validation/atomicity fixes only — no data migration. Contracts a future agent
@@ -484,6 +508,60 @@ must not regress:
   (placements/lines are computed at completion, not on ad-hoc inserts). Note the
   standalone score form/tests therefore target an in-progress cup
   (`helpers.start_inprogress_cup`).
+- **Raw score edit/delete (#63):** `POST /scores/<id>/edit` and
+  `/scores/<id>/delete` apply the same guard (`cup_accepts_score_writes`, plus
+  the `_CUP_IN_PROGRESS_SQL` EXISTS inside the UPDATE/DELETE itself) and flash
+  "Scores can only be modified on a cup that is currently in progress." A
+  finished cup's scores change only through `/cups/<id>/edit`. `/scores`
+  renders Edit/Delete only on rows whose cup is live (`editable` in its SELECT).
+- **Cup edit on a live cup (#120):** `POST /cups/<id>/edit` refuses an
+  `in_progress` cup (flash + redirect to its session page, nothing written).
+  A live cup's scores are written once, by the completion form. Any other
+  non-`completed` cup (cancelled) is a 404 on both GET and POST, and the
+  date/notes UPDATE carries `status = 'completed'` with the scores written only
+  when it hit the row, so a cancelled cup never gains scores (#129).
+- **Soft delete vs. a live cup (#71):** `POST /cups/<id>/delete` refuses an
+  `in_progress` cup (flash; the status test is in the UPDATE). Every cup-session
+  lookup also filters `deleted_at IS NULL`: `get_in_progress_cup`,
+  `_get_cup_session`, spin/voto/half-veto/next-race, both completion routes
+  (GET and POST, including the conditional completing UPDATE) and the
+  `NOT EXISTS` slot guard in `cup_session_create`. A deleted row left
+  `in_progress` by the old route is unplayable (404) and no longer holds the
+  in-progress slot. New session lookups must keep both filters.
+- **Cancel clears scores (#129):** `POST /cup-session/<id>/cancel` deletes the
+  cup's `scores` rows in the same transaction as the `in_progress → cancelled`
+  UPDATE (only when that UPDATE hit a row). Only completed cups and the live
+  cup carry scores. A cancelled cup keeps its `cup_players` roster rows.
+- **`has_line` is authoritative on write (#79):** `create_cup`, `update_cup`
+  and `cup_session_submit` call `zero_lines_for_lineless_players` next to
+  `zero_lines_if_lineless`, so a submitted `lines[]` value for a player whose
+  `players.has_line` is 0 is stored as 0 (the forms only render line inputs for
+  `has_line` players).
+- **No negative scores (#91):** `parse_scores_from_form` (cup totals) and
+  `parse_block_scores_from_form` (mixed-cup halves) raise `InvalidInput`
+  (`NEGATIVE_SCORE_MSG`) on a value below 0, so `POST /cups`, `/cups/<id>/edit`
+  and the completion form flash + redirect and write nothing. There is
+  deliberately no upper bound (it depends on races played; a product decision
+  still open). Standalone `POST /scores` and `/scores/<id>/edit` reject a
+  negative score the same way.
+- **No repeat courses, per console (#97):** `cup_session_next_race` rejects
+  (400 JSON) a course already in `played_maps_for_edition` for this race's
+  console, the same filter the wheel uses in `cup_session_spin`, so the write
+  door matches what the wheel offers. The race page's Confirm button disables
+  itself while its POST is in flight (re-enabled on failure and on every
+  `pageshow`, for bfcache/Back), and its
+  manual-override dropdown lists only the courses not yet in `played_maps` for
+  this race's console (option values stay the `COURSES` index), so the UI never
+  offers what the server refuses. The completion form's `race_N` overrides are
+  not checked for repeats.
+- **Cup dates keep their time across DST (#118):** `cup_edit.html`,
+  `cup_new.html` and `cup_session_complete.html` each submit
+  `tz_offset` computed from the entered datetime-local value
+  (`new Date(value).getTimezoneOffset()`, refreshed on submit), the same offset
+  it used to display the stored UTC date, so an unchanged save round-trips.
+  Covered by `tests/e2e/test_cup_edit.py::test_edit_cup_round_trip_preserves_date_across_dst`
+  and `test_entered_date_is_stored_with_its_own_dst_offset` (both other
+  forms), each in a New York browser context with a January and a July date.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also
@@ -644,7 +722,7 @@ The app supports multiple Mario Kart editions per cup session — **Wii**, **Swi
     - **Schema:** `scores.block1_score` / `block2_score` (nullable) alongside the untouched `scores.score` (the cup TOTAL). Columns live on `scores`, **not a side table**, because `save_scores` is DELETE + re-INSERT — so every write path that doesn't know about blocks (manual `/cups`, `/cups/<id>/edit`) writes NULL automatically and `score == block1 + block2` holds **by construction**. A side table would survive those rewrites and silently disagree. `update_score` (`/scores/<id>/edit`) explicitly sets both to NULL: that form only knows the total, and a breakdown that lies about the number beside it is worse than none.
     - **Server is authoritative on the sum.** `parse_block_scores_from_form(form, scores_data)` (called from `cup_session_submit` **before** `zero_lines_if_lineless`/`validate_scores`, so ties are checked against the real total): both halves blank → row untouched; both present → set them **and overwrite the submitted total with their sum** (a stale/crafted total must never win); **exactly one present → `InvalidInput`** — that shape can't satisfy the invariant, and guessing the missing half is the exact failure class this feature exists to prevent. It reads the **RAW form arrays**, not the filtered `scores_data`, because `parse_scores_from_form` SKIPS rows with an empty `scores[]` — which is precisely what a no-JS blocks-only row looks like; those rows are INSERTed in form order via a cursor walked in lockstep (not keyed on `player_id`, which a duplicate-id submit would make ambiguous). `clear_blocks_if_not_mixed(cup, scores_data)` mirrors `zero_lines_if_lineless` as the authoritative guard: a **pure cup stores NULL blocks no matter what was posted**, and the route only *calls* the parser for mixed cups, so a pure cup's submit is byte-identical to before.
     - **The client mirrors the one-half rejection, because the server's rejection COSTS THE USER THE FORM.** A rejected completion is a flash + **redirect**, and the cup is still `in_progress` so `existing_scores` is `{}` — every number typed is gone. The old submit guard only asked "is any total non-empty?", which a second player's completed row satisfies, so one mistyped half wiped the whole form. The guard in `cup_session_complete.html` now also scans each `.score-row` for a partially filled breakdown and blocks the submit via `#submit-warning`. **The server stays authoritative — don't weaken it.** The message lives in ONE place, `app.BLOCK_HALF_MISSING_MSG`, injected into the template (`block_half_missing_msg|tojson`) so the two wordings can't drift; it says **"use 0 if they scored nothing on that console"** rather than the old "leave both blank and enter the total", which the UI cannot do (a mixed cup's total input is `readonly`). The realistic case is a player who joined mid-cup.
-    - **An unchanged total KEEPS its breakdown (`preserve_block_scores`, exploratory-QA fix).** "A rewrite NULLs the blocks" was too broad: `/cups/<id>/edit` renders no block inputs and always resubmits the totals it displayed, so a **notes-only** edit silently destroyed a mixed cup's entire breakdown — and the completion page then showed blank halves above a **readonly** total, unrecoverable without retyping both consoles. `update_cup` now calls `preserve_block_scores(conn, cup_id, scores_data)` before `save_scores`: for each row the caller hasn't already resolved, it re-attaches the row's **own** stored halves **only when `block1 + block2` still equals the total being written**. So the invariant is what's enforced, not the mechanism — a row whose total actually moved still goes NULL, sibling rows are independent, pure cups (no stored halves) are unaffected, and `/scores/<id>/edit` still NULLs its own row only. **Don't "simplify" this back to an unconditional wipe.**
+    - **An unchanged total KEEPS its breakdown (`preserve_block_scores`, exploratory-QA fix).** "A rewrite NULLs the blocks" was too broad: `/cups/<id>/edit` renders no block inputs and always resubmits the totals it displayed, so a **notes-only** edit silently destroyed a mixed cup's entire breakdown — and the completion page then showed blank halves above a **readonly** total, unrecoverable without retyping both consoles. `update_cup` now calls `preserve_block_scores(conn, cup_id, scores_data)` before `save_scores`: for each row the caller hasn't already resolved, it re-attaches the row's **own** stored halves **only when `block1 + block2` still equals the total being written**. So the invariant is what's enforced, not the mechanism — a row whose total actually moved still goes NULL, sibling rows are independent, pure cups (no stored halves) are unaffected, and `/scores/<id>/edit` still NULLs its own row only (since #63 it only edits an in-progress cup's rows, which carry no breakdown). **Don't "simplify" this back to an unconditional wipe.**
     - **The client's total math must match what the server will ACCEPT.** `syncBlockTotal` used `parseInt`, which truncates (`"1e3"` → 1, `"2.5"` → 2) and so displayed a confident total for input the server rejects — and a rejection redirects, discarding the whole form. Halves now go through `blockValue()` (`valueAsNumber` + `Number.isInteger` + a digits-only test); anything else counts as "not filled in", and the submit guard blocks a typed-but-not-whole row with its own message. The inputs carry `step="1"`.
     - **Mixed cups are still LINELESS** — no line handling was added, and none should be.
     - **Phone layout (`.score-row--mixed`, exploratory-QA fix).** Graham enters scores on his phone at game night, and the content column is capped at `--content-width` (520px) — so there is **no** viewport where name + placement + three number boxes + TB fit on one line. Squeezed inline at 390px each box had ~34px of usable width and a typed two-digit score was **invisible** while the page scrolled sideways. A mixed row now **always** wraps onto two lines (name + placement, then `A + B = Total`) via a modifier class plus a zero-height `<span class="score-break">` flex line-break; the boxes are `flex: 0 1 4.5rem` with a `min-width` floor (never shrink below their content, never grow — growing pushed TB onto a third line), the row uses a tighter `column-gap`, spin buttons are removed (they reserved ~13px and clipped the "Switch" placeholder), and only the **placeholder** drops to 0.8rem — **inputs stay 1rem or iOS Safari auto-zooms on focus**. Deliberately **no width media query**: the constraint is the fixed content column, not the viewport. Everything is scoped to `.score-row--mixed` / `.photo-block`, so a **pure cup's row is untouched**. The mixed photo panel's three buttons (`.btn` is `white-space: nowrap` + `min-width: auto`) overflowed their card at every width, so `.photo-block .field-row` wraps and the third button is labelled just **"Read scores"**.
@@ -686,7 +764,7 @@ Both new-cup forms (`GET /cup-session/new` and the manual `GET /cups/new`) prese
 - **Its roster depends on the cup's state:**
   - **In progress** → its `cup_players` rows only (kept current by mid-cup roster editing). A standalone `POST /scores` for someone outside the roster does not add them.
   - **Finished** → the players with a `scores` row. That is the only record a manually entered cup (`POST /cups`) writes, and the one that later changes keep current: editing a finished session cup (`POST /cups/<id>/edit`) or deleting a score rewrites `scores` but leaves `cup_players` as it was, so `cup_players` is read only when the cup has no scores at all.
-- **Cup dates are written through `format_cup_date(dt)`**, which zero-pads the year. `cups.date` sorts as text and glibc's `strftime('%Y')` does not pad, so a mistyped year such as `0026` used to be stored as `26-…` and sort after every real date, which would have made that cup the "last cup". The test for this only fails on Linux (macOS pads `%Y`).
+- **Cup dates are written through `format_cup_date(dt)`**, which zero-pads the year. `cups.date` sorts as text and glibc's `strftime('%Y')` does not pad, so a mistyped year such as `0026` used to be stored as `26-…` and sort after every real date, which would have made that cup the "last cup". The test for this only fails on Linux (macOS pads `%Y`). Since #90 the cup forms also refuse such dates outright: `local_date_to_utc()` (used by `create_cup`, `update_cup` and `cup_session_submit`) bounds `tz_offset` to ±1440 minutes through `parse_tz_offset()` and rejects a resulting UTC year outside 2000–2100, each with a flash. The completion form now rejects a bad date or offset (flash + redirect) instead of silently keeping the old date.
 - **Fallback:** no such cup (fresh DB, or every cup cancelled/deleted), or one with nobody on it (e.g. a manual cup whose only score was deleted) → every player is preselected.
 - **`players.default_cup` is a legacy, unused column.** The per-player "Default on new cups" checkbox and the `(default)` badge are gone and nothing reads or writes the column; it stays in `schema.sql` (`NOT NULL DEFAULT 1`, so inserts that omit it work) and in existing DBs, with no migration. A stale page that still posts `default_cup` is ignored.
 - Tests: `tests/test_default_roster.py` (both forms, parametrized), the "Retired flag" block in `tests/test_players.py`, and the e2e `test_new_cup_shows_the_last_cups_players` / `test_new_cup_session_checks_the_last_cups_players`. E2E assertions go by player **name**: the e2e DB reset keeps the AUTOINCREMENT counters, so ids are not 1, 2, … in a full run.
