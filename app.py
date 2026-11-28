@@ -2994,12 +2994,20 @@ def cup_session_submit(cup_id):
 @app.route("/cup-session/<int:cup_id>/cancel", methods=["POST"])
 def cup_session_cancel(cup_id):
     conn = get_connection()
-    conn.execute(
-        "UPDATE cups SET status = 'cancelled' WHERE id = ? AND status = 'in_progress'",
-        (cup_id,),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.execute(
+            "UPDATE cups SET status = 'cancelled' WHERE id = ? AND status = 'in_progress'",
+            (cup_id,),
+        )
+        if cursor.rowcount == 1:
+            # Only completed cups and the live cup carry scores (#129). A
+            # standalone POST /scores on the live cup would otherwise outlive
+            # the cancel (and block deleting that player). Same transaction as
+            # the status change, and only when this request made it.
+            conn.execute("DELETE FROM scores WHERE cup_id = ?", (cup_id,))
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("index"))
 
 

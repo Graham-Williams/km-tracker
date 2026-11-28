@@ -500,6 +500,10 @@ must not regress:
   `NOT EXISTS` slot guard in `cup_session_create`. A deleted row left
   `in_progress` by the old route is unplayable (404) and no longer holds the
   in-progress slot. New session lookups must keep both filters.
+- **Cancel clears scores (#129):** `POST /cup-session/<id>/cancel` deletes the
+  cup's `scores` rows in the same transaction as the `in_progress → cancelled`
+  UPDATE (only when that UPDATE hit a row). Only completed cups and the live
+  cup carry scores. A cancelled cup keeps its `cup_players` roster rows.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also
