@@ -484,6 +484,11 @@ must not regress:
   (placements/lines are computed at completion, not on ad-hoc inserts). Note the
   standalone score form/tests therefore target an in-progress cup
   (`helpers.start_inprogress_cup`).
+- **Raw score edit/delete (#63):** `POST /scores/<id>/edit` and
+  `/scores/<id>/delete` apply the same guard (`cup_accepts_score_writes`, plus
+  the `_CUP_IN_PROGRESS_SQL` EXISTS inside the UPDATE/DELETE itself) and flash
+  "Scores can only be modified on a cup that is currently in progress." A
+  finished cup's scores change only through `/cups/<id>/edit`.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also

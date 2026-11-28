@@ -1235,8 +1235,10 @@ def test_a_pure_cup_edit_never_grows_a_breakdown(client):
     ]
 
 
-def test_editing_a_single_score_nulls_the_block_breakdown(client, monkeypatch):
-    """That form knows only its own total — and only its OWN row's halves go."""
+def test_single_score_edit_on_a_completed_mixed_cup_is_rejected(client, monkeypatch):
+    """Block breakdowns only exist on completed cups, and the raw score editor
+    refuses a completed cup (#63), so it can't leave a total that contradicts
+    its halves. Both rows keep their breakdown."""
     _start_mixed(client, monkeypatch)
     _complete(client, scores=["", ""], b1=["46", "30"], b2=["42", "40"])
     conn = get_connection()
@@ -1244,12 +1246,15 @@ def test_editing_a_single_score_nulls_the_block_breakdown(client, monkeypatch):
         "SELECT id FROM scores WHERE cup_id = 1 AND player_id = 1"
     ).fetchone()["id"]
     conn.close()
-    client.post(f"/scores/{score_id}/edit", data={"score": "95"}, follow_redirects=True)
+    response = client.post(
+        f"/scores/{score_id}/edit", data={"score": "95"}, follow_redirects=True
+    )
+    assert b"in progress" in response.data
     rows = _score_rows()
     assert (rows[0]["score"], rows[0]["block1_score"], rows[0]["block2_score"]) == (
-        95,
-        None,
-        None,
+        88,
+        46,
+        42,
     )
     assert (rows[1]["score"], rows[1]["block1_score"], rows[1]["block2_score"]) == (
         70,

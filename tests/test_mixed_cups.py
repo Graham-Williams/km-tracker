@@ -673,8 +673,8 @@ def test_mk8dx_cup_still_lineless_control(client):
 # the completion paths call). Pre-existing on main for Switch cups; closed here
 # because a documented invariant with a known open write path isn't one.
 #
-# NOTE: these routes ALSO lack a completed-cup guard. That's issue #63 and is
-# deliberately NOT addressed here — only the lineless stamping.
+# Both routes only write to an in-progress cup (#40, #63), so the edit tests
+# edit a standalone score on the live cup.
 # =============================================================================
 
 
@@ -720,7 +720,7 @@ def test_update_score_route_stays_lineless(client, monkeypatch, edition):
     _fix_flip(monkeypatch, "wii")
     pid = _line_player(client)
     _create_session(client, [str(pid)], edition=edition)
-    _submit_scores(client, cup_id=1, player_ids=[str(pid)], scores=["40"])
+    client.post("/scores", data={"cup_id": "1", "player_id": str(pid), "score": "40"})
 
     conn = get_connection()
     score_id = conn.execute(
@@ -755,7 +755,12 @@ def test_create_score_route_still_stamps_the_line_on_a_wii_cup(client):
 def test_update_score_route_still_stamps_the_line_on_a_wii_cup(client):
     pid = _line_player(client)
     _create_session(client, [str(pid)], edition="wii")
-    _submit_scores(client, cup_id=1, player_ids=[str(pid)], scores=["40"])
+    client.post("/scores", data={"cup_id": "1", "player_id": str(pid), "score": "40"})
+    # Move the line after the insert, so the edit is what has to re-stamp it.
+    conn = get_connection()
+    conn.execute("UPDATE players SET line = 7 WHERE id = ?", (pid,))
+    conn.commit()
+    conn.close()
 
     conn = get_connection()
     score_id = conn.execute("SELECT id FROM scores WHERE cup_id = 1").fetchone()["id"]
@@ -765,8 +770,8 @@ def test_update_score_route_still_stamps_the_line_on_a_wii_cup(client):
         f"/scores/{score_id}/edit", data={"score": "50"}, follow_redirects=True
     )
     row = _score_row()
-    assert row["line"] == 5
-    assert row["line_score"] == 55
+    assert row["line"] == 7
+    assert row["line_score"] == 57
 
 
 # =============================================================================

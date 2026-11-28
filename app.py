@@ -1965,6 +1965,27 @@ def create_score():
     return redirect(url_for("scores"))
 
 
+SCORE_MODIFY_NOT_IN_PROGRESS_MSG = (
+    "Scores can only be modified on a cup that is currently in progress."
+)
+
+# WHERE fragment for a statement on `scores`: true only while the row's cup is
+# live (in progress, not soft-deleted). Lets the score edit/delete writes carry
+# their own guard, closing the gap between the friendly check and the write.
+_CUP_IN_PROGRESS_SQL = (
+    "EXISTS (SELECT 1 FROM cups WHERE cups.id = scores.cup_id "
+    "AND cups.deleted_at IS NULL AND cups.status = 'in_progress')"
+)
+
+
+def cup_accepts_score_writes(conn, cup_id):
+    """True when the cup is in progress and not soft-deleted (#40, #63)."""
+    cup = conn.execute(
+        "SELECT status, deleted_at FROM cups WHERE id = ?", (cup_id,)
+    ).fetchone()
+    return cup is not None and cup["deleted_at"] is None and cup["status"] == "in_progress"
+
+
 @app.route("/scores/<int:score_id>/edit")
 def edit_score(score_id):
     conn = get_connection()
@@ -2004,6 +2025,14 @@ def update_score(score_id):
         return redirect(url_for("edit_score", score_id=score_id))
 
     try:
+        # Same cup-state guard as create_score (issues #40, #63): placements and
+        # line adjustments are computed at completion, so rewriting a score on a
+        # completed/cancelled/deleted cup silently corrupts its standings (and
+        # clears won_tiebreaker). Only the live cup's scores are editable here;
+        # a finished cup is edited through /cups/<id>/edit.
+        if not cup_accepts_score_writes(conn, existing["cup_id"]):
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
         player = conn.execute(
             "SELECT line FROM players WHERE id = ?", (existing["player_id"],)
         ).fetchone()
@@ -2021,11 +2050,17 @@ def update_score(score_id):
         # only knows the total, so keeping the old halves would leave
         # block1 + block2 != score — a breakdown that lies about the number
         # beside it is worse than no breakdown.
-        conn.execute(
+        # The guard is repeated inside the write (as in create_score, #52) so a
+        # cup completed between the check above and this UPDATE is untouched.
+        cursor = conn.execute(
             "UPDATE scores SET score = ?, line = ?, line_score = ?, won_tiebreaker = ?, "
-            "block1_score = NULL, block2_score = NULL WHERE id = ?",
+            "block1_score = NULL, block2_score = NULL WHERE id = ? AND " + _CUP_IN_PROGRESS_SQL,
             (score_int, player_line, line_score_val, won_tiebreaker or None, score_id),
         )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
         conn.commit()
     finally:
         conn.close()
@@ -2035,9 +2070,27 @@ def update_score(score_id):
 @app.route("/scores/<int:score_id>/delete", methods=["POST"])
 def delete_score(score_id):
     conn = get_connection()
-    conn.execute("DELETE FROM scores WHERE id = ?", (score_id,))
-    conn.commit()
-    conn.close()
+    try:
+        existing = conn.execute(
+            "SELECT cup_id FROM scores WHERE id = ?", (score_id,)
+        ).fetchone()
+        if existing is None:
+            return redirect(url_for("scores"))
+        # Same guard as update_score (#63): deleting a finalized score drops a
+        # completed cup below its player count while it stays 'completed'.
+        if not cup_accepts_score_writes(conn, existing["cup_id"]):
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
+        cursor = conn.execute(
+            "DELETE FROM scores WHERE id = ? AND " + _CUP_IN_PROGRESS_SQL, (score_id,)
+        )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            flash(SCORE_MODIFY_NOT_IN_PROGRESS_MSG)
+            return redirect(url_for("scores"))
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("scores"))
 
 
