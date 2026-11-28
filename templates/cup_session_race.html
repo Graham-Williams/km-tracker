@@ -103,11 +103,22 @@
     /* Primary actions: one big Spin until a course lands, then Half Veto +
        Next Race side by side, 50/50. The JS toggles `hidden`, which .btn's
        display would otherwise override. */
-    .race-actions {
+    .race-actions { margin-bottom: var(--space-4); }
+    .race-actions-buttons {
         display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
-        gap: var(--space-3); margin-bottom: var(--space-4);
+        gap: var(--space-3);
     }
     .race-actions [hidden] { display: none; }
+    /* The landed course, right above Half Veto / Next Race: with no
+       confirmation step this is what says what Next Race will record, and
+       on a phone the wheel and its label can be below the fold. A long name
+       wraps (anywhere, if it must) rather than widening the bar. */
+    .race-landed {
+        margin: 0 0 var(--space-2); text-align: center;
+        font-size: 1.05rem; font-weight: 600; color: var(--color-text);
+        min-width: 0; overflow-wrap: anywhere;
+    }
+    .race-landed-tag { color: var(--color-muted); font-weight: 400; }
     /* white-space: normal so "Complete Cup" wraps rather than overflowing
        its half at 320px under a wide font. */
     .race-action {
@@ -324,13 +335,16 @@
     <!-- Primary actions. Before a course lands: Spin only. Once one lands:
          Half Veto + Next Race (Complete Cup on the last race). -->
     <div class="race-actions" id="race-actions">
-        <button id="spin-btn" class="btn btn-primary race-action">Spin</button>
-        <button id="half-veto-btn" class="btn btn-secondary race-action" hidden disabled>Half Veto</button>
-        {% if current_race < max_races %}
-        <button id="next-race-btn" class="btn btn-primary race-action" hidden disabled>Next Race</button>
-        {% else %}
-        <button id="complete-btn" class="btn btn-primary race-action" hidden disabled>Complete Cup</button>
-        {% endif %}
+        <p class="race-landed" id="race-landed" aria-live="polite" hidden><span class="race-landed-tag">Course:</span> <span id="race-landed-name"></span></p>
+        <div class="race-actions-buttons">
+            <button id="spin-btn" class="btn btn-primary race-action">Spin</button>
+            <button id="half-veto-btn" class="btn btn-secondary race-action" hidden disabled>Half Veto</button>
+            {% if current_race < max_races %}
+            <button id="next-race-btn" class="btn btn-primary race-action" hidden disabled>Next Race</button>
+            {% else %}
+            <button id="complete-btn" class="btn btn-primary race-action" hidden disabled>Complete Cup</button>
+            {% endif %}
+        </div>
     </div>
 
     <!-- Secondary controls -->
@@ -731,10 +745,12 @@
         }
 
         // The primary action area has two states. Spin state: one big Spin
-        // button, Half Veto and Next Race hidden; it is also the state while
-        // the wheel turns, with Spin disabled. Landed state: Spin hidden,
-        // Half Veto + Next Race side by side.
+        // button, Half Veto, Next Race and the course name hidden; it is also
+        // the state while the wheel turns, with Spin disabled. Landed state:
+        // Spin hidden, the landed course named above Half Veto + Next Race.
+        var landedLine = document.getElementById("race-landed");
         function showSpinState() {
+            if (landedLine) landedLine.hidden = true;
             if (spinBtn) spinBtn.hidden = false;
             var hvBtn = document.getElementById("half-veto-btn");
             if (hvBtn) hvBtn.hidden = true;
@@ -742,6 +758,10 @@
         }
 
         function showLandedState() {
+            if (landedLine) {
+                document.getElementById("race-landed-name").textContent = currentLabel();
+                landedLine.hidden = false;
+            }
             if (spinBtn) spinBtn.hidden = true;
             var hvBtn = document.getElementById("half-veto-btn");
             if (hvBtn) hvBtn.hidden = false;
@@ -914,7 +934,9 @@
                 currentMap = COURSES[idx];
                 currentIndex = idx;
                 // Same in-flight state as a spin: the turning wheel shows a
-                // disabled Spin, nothing else to press until it lands.
+                // disabled Spin, nothing else to press or read until it lands
+                // (the previous course's label would be stale).
+                document.getElementById("wheel-label").classList.remove("visible");
                 disableVetoControls();
                 disableNextRace();
                 showSpinState();

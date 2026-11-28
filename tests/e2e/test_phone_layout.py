@@ -693,6 +693,36 @@ def _assert_big_buttons(bar, ids):
         assert left["width"] + right["width"] + 12 >= bar["width"] - 1
 
 
+def _override_to_longest_course(page):
+    """Land the course with the longest name the override offers."""
+    value = page.evaluate(
+        """() => Array.from(document.querySelectorAll('#manual-override option'))
+            .filter(o => o.value !== '')
+            .reduce((a, b) => (b.textContent.length > a.textContent.length ? b : a))
+            .value"""
+    )
+    page.select_option("#manual-override", value)
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+
+
+def _assert_landed_line(page, bar):
+    """The landed course's name is in view inside the bar, above the buttons,
+    and a long name wraps rather than clipping or widening the bar."""
+    line = page.evaluate(
+        """() => {
+            const el = document.querySelector('#race-actions #race-landed');
+            const r = el.getBoundingClientRect();
+            return {text: el.textContent, top: r.top, bottom: r.bottom,
+                    clipped: el.scrollWidth > el.clientWidth,
+                    label: document.getElementById('wheel-label').textContent};
+        }"""
+    )
+    assert line["label"] and line["label"] in line["text"], line
+    assert not line["clipped"], line
+    assert line["top"] >= 0 and line["bottom"] <= bar["innerHeight"], line
+    assert line["bottom"] <= min(b["top"] for b in bar["buttons"]) + 0.5, line
+
+
 def _assert_secondary_tap_targets(page):
     small = page.evaluate(
         """() => ['#voto-btn', '#mute-btn', '#skip-anim-btn', '#manual-override']
@@ -724,12 +754,12 @@ def test_race_buttons_are_big_and_stuck_to_the_bottom_on_a_phone(
     _assert_text_controls_at_least_16px(page)
     _assert_secondary_tap_targets(page)
 
-    page.select_option("#manual-override", "0")
-    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+    _override_to_longest_course(page)
     page.evaluate("window.scrollTo(0, 0)")
     bar = page.evaluate(RACE_BAR_JS)
     assert bar["barBottom"] <= bar["innerHeight"] + 0.5, bar
     _assert_big_buttons(bar, ["half-veto-btn", action_id])
+    _assert_landed_line(page, bar)
     _assert_fits(page, "race page (landed)")
 
     covered = page.evaluate(RACE_SECONDARY_HIT_JS)
@@ -742,8 +772,8 @@ def test_race_buttons_are_big_but_not_sticky_on_desktop(page, base_url, _server)
     assert bar["position"] != "sticky", bar
     _assert_big_buttons(bar, ["spin-btn"])
 
-    page.select_option("#manual-override", "0")
-    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+    _override_to_longest_course(page)
     bar = page.evaluate(RACE_BAR_JS)
     _assert_big_buttons(bar, ["half-veto-btn", "next-race-btn"])
+    _assert_landed_line(page, bar)
     _assert_fits(page, "race page (desktop)")

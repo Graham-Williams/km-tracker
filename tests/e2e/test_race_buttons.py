@@ -187,3 +187,64 @@ def test_next_race_is_re_enabled_when_the_page_is_shown_again(page, base_url, _s
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
     expect(page.locator("#next-race-btn")).to_be_enabled()
     expect(page.locator("#half-veto-btn")).to_be_enabled()
+
+
+# --- The landed course's name, inside the action bar ---------------------------
+#
+# With no confirmation step, the bar itself says what Next Race will record: on
+# a phone the wheel can be below the fold, so the name sits right above Half
+# Veto / Next Race.
+
+LANDED = "#race-actions #race-landed"
+
+
+def _expect_landed_name(page, text):
+    landed = page.locator(LANDED)
+    expect(landed).to_be_visible()
+    expect(landed).to_contain_text(text)
+
+
+def test_the_bar_names_the_course_a_spin_landed_on(page, base_url, _server):
+    _open(page, base_url, _server)
+    expect(page.locator(LANDED)).to_have_count(1)
+    expect(page.locator(LANDED)).to_be_hidden()
+    _land(page)
+    _expect_landed_name(page, page.locator("#wheel-label").text_content())
+
+
+def test_the_bar_names_a_manual_override(page, base_url, _server):
+    _open(page, base_url, _server)
+    page.select_option("#manual-override", "0")
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+    _expect_landed_name(page, courses_for("wii")[0] + " (1)")
+
+
+def test_the_course_name_leaves_the_bar_after_a_voto(page, base_url, _server):
+    _open(page, base_url, _server)
+    _land(page)
+    page.click("#voto-btn")
+    page.click("#voto-confirm-btn")
+    expect(page.locator("#voto-remaining")).to_have_text("3")
+    expect(page.locator(LANDED)).to_have_count(1)
+    expect(page.locator(LANDED)).to_be_hidden()
+
+
+def test_the_course_name_is_hidden_while_the_wheel_turns(page, base_url, _server):
+    """Animated spin (no instant mode): it runs at least 4s, so right after the
+    tap the name must not be up, and it appears when the wheel stops."""
+    cup_id = _seed_session(_server["db_path"])
+    page.goto(f"{base_url}/cup-session/{cup_id}")
+    page.click("#spin-btn")
+    page.wait_for_timeout(500)
+    expect(page.locator(LANDED)).to_have_count(1)
+    expect(page.locator(LANDED)).to_be_hidden()
+    page.locator("#wheel-label.visible").wait_for(timeout=10000)
+    _expect_landed_name(page, page.locator("#wheel-label").text_content())
+
+    # A manual override re-spins the wheel: the old name goes while it turns.
+    page.select_option("#manual-override", "0")
+    page.wait_for_timeout(500)
+    expect(page.locator(LANDED)).to_be_hidden()
+    expect(page.locator("#wheel-label.visible")).to_have_count(0)
+    expect(page.locator(LANDED)).to_be_visible(timeout=10000)
+    _expect_landed_name(page, courses_for("wii")[0] + " (1)")
