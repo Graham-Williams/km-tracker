@@ -1449,7 +1449,7 @@ def test_stale_veto_forfeit_flashes_on_race_page(client):
 
 def _override_options(html):
     """The course names the race page's manual-override dropdown offers."""
-    select = re.search(r'<select id="manual-override">(.*?)</select>', html, re.S).group(1)
+    select = re.search(r'<select id="manual-override"[^>]*>(.*?)</select>', html, re.S).group(1)
     return [
         html_lib.unescape(re.sub(r" \(\d+\)$", "", name.strip()))
         for name in re.findall(r'<option value="\d+">(.*?)</option>', select, re.S)

@@ -587,7 +587,7 @@ def _page_line_finder(db):
 # outside the scope of the cup-form fix:
 # - The pure-cup completion page is seeded with BREAKABLE_ROSTER: a single-word
 #   30-character name still widens that page.
-# - Control font sizes are asserted on the two cup forms only.
+# - Control font sizes are asserted on the two cup forms and the race page only.
 OTHER_PAGES = {
     "home": _page_home,
     "players": _page_players,
@@ -618,3 +618,132 @@ def test_page_does_not_scroll_sideways(page, base_url, _server, name, viewport):
     assert response.status == 200, f"{path} returned {response.status}"
     page.wait_for_load_state("networkidle")
     _assert_fits(page, path)
+
+
+# --- Race page: the two big action buttons -------------------------------------
+#
+# The race page is used one-handed on a phone at game night, so its primary
+# action (Spin, then Half Veto + Next Race) is big, and on a phone it is a bar
+# stuck to the bottom of the viewport, under the thumb without scrolling past
+# the wheel. Nothing may sit permanently under that bar.
+
+RACE_BAR_JS = """
+() => {
+    const bar = document.getElementById('race-actions');
+    const cs = getComputedStyle(bar);
+    const r = bar.getBoundingClientRect();
+    const buttons = Array.from(bar.querySelectorAll('button'))
+        .filter(b => b.offsetParent !== null)
+        .map(b => {
+            const br = b.getBoundingClientRect();
+            return {id: b.id, top: br.top, left: br.left, right: br.right,
+                    width: br.width, height: br.height,
+                    clipped: b.scrollWidth > b.clientWidth,
+                    font: parseFloat(getComputedStyle(b).fontSize)};
+        });
+    return {position: cs.position, bottom: cs.bottom, top: r.top,
+            barBottom: r.bottom,
+            width: r.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
+            innerHeight: window.innerHeight,
+            buttons: buttons};
+}
+"""
+
+# Everything the bar could sit on top of. At the bottom of the page each one
+# must be the element a tap at its centre actually reaches.
+RACE_SECONDARY_HIT_JS = """
+() => ['#voto-btn', '#manual-override', '#mute-btn', '#skip-anim-btn',
+       '.cancel-link', '#wheel-label']
+    .map(sel => {
+        const el = document.querySelector(sel);
+        el.scrollIntoView({block: 'nearest'});
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return [sel, !!hit && (hit === el || el.contains(hit))];
+    })
+    .filter(pair => !pair[1])
+    .map(pair => pair[0])
+"""
+
+
+def _open_race_page(page, base_url, _server, width, font_css=None, races=0):
+    path = _session_page("wii", races)(_server["db_path"])
+    page.set_viewport_size(_viewport(width))
+    page.add_init_script(
+        "try { localStorage.setItem('km-skip-anim', '1'); } catch (e) {}"
+    )
+    page.goto(f"{base_url}{path}")
+    if font_css:
+        page.add_style_tag(content=font_css)
+
+
+def _assert_big_buttons(bar, ids):
+    assert [b["id"] for b in bar["buttons"]] == ids
+    for b in bar["buttons"]:
+        assert b["height"] >= 64, f"{b['id']} is {b['height']}px tall"
+        assert b["font"] >= 20, f"{b['id']} text is {b['font']}px"
+        assert not b["clipped"], f"{b['id']} clips its label"
+    if len(ids) == 1:
+        assert bar["buttons"][0]["width"] >= bar["width"] - 1
+    else:
+        left, right = bar["buttons"]
+        assert abs(left["top"] - right["top"]) < 1, "buttons are not side by side"
+        assert right["left"] - left["right"] >= 12, "buttons are too close"
+        assert abs(left["width"] - right["width"]) <= 2, "buttons are not 50/50"
+        assert left["width"] + right["width"] + 12 >= bar["width"] - 1
+
+
+def _assert_secondary_tap_targets(page):
+    small = page.evaluate(
+        """() => ['#voto-btn', '#mute-btn', '#skip-anim-btn', '#manual-override']
+            .map(sel => [sel, document.querySelector(sel).getBoundingClientRect().height])
+            .filter(pair => pair[1] < 44)"""
+    )
+    assert small == [], f"secondary controls under 44px tall: {small}"
+
+
+@pytest.mark.parametrize(
+    "width,font_css,races",
+    [(390, None, 0), (320, WIDE_FONT_CSS, 0), (360, WIDE_FONT_CSS, 0),
+     (390, WIDE_FONT_CSS, 0), (320, WIDE_FONT_CSS, 3)],
+    ids=["390px", "320px-wide-font", "360px-wide-font", "390px-wide-font",
+         "320px-wide-font-last-race"],
+)
+def test_race_buttons_are_big_and_stuck_to_the_bottom_on_a_phone(
+    page, base_url, _server, width, font_css, races
+):
+    _open_race_page(page, base_url, _server, width, font_css, races)
+    action_id = "complete-btn" if races == 3 else "next-race-btn"
+
+    bar = page.evaluate(RACE_BAR_JS)
+    assert bar["position"] == "sticky" and bar["bottom"] == "0px", bar
+    # Under the thumb on first load, without scrolling.
+    assert bar["barBottom"] <= bar["innerHeight"] + 0.5, bar
+    _assert_big_buttons(bar, ["spin-btn"])
+    _assert_fits(page, "race page (spin)")
+    _assert_text_controls_at_least_16px(page)
+    _assert_secondary_tap_targets(page)
+
+    page.select_option("#manual-override", "0")
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+    page.evaluate("window.scrollTo(0, 0)")
+    bar = page.evaluate(RACE_BAR_JS)
+    assert bar["barBottom"] <= bar["innerHeight"] + 0.5, bar
+    _assert_big_buttons(bar, ["half-veto-btn", action_id])
+    _assert_fits(page, "race page (landed)")
+
+    covered = page.evaluate(RACE_SECONDARY_HIT_JS)
+    assert covered == [], f"covered by the sticky bar: {covered}"
+
+
+def test_race_buttons_are_big_but_not_sticky_on_desktop(page, base_url, _server):
+    _open_race_page(page, base_url, _server, 1280)
+    bar = page.evaluate(RACE_BAR_JS)
+    assert bar["position"] != "sticky", bar
+    _assert_big_buttons(bar, ["spin-btn"])
+
+    page.select_option("#manual-override", "0")
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+    bar = page.evaluate(RACE_BAR_JS)
+    _assert_big_buttons(bar, ["half-veto-btn", "next-race-btn"])
+    _assert_fits(page, "race page (desktop)")

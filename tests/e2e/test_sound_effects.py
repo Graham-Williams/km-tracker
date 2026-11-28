@@ -138,11 +138,9 @@ def test_race_flow_survives_sfx_script_failure(page, base_url):
         page.click("#spin-btn")
         page.locator("#wheel-label.visible").wait_for(timeout=10000)
 
-    # Advance to the next race via the confirm modal; the page reloads
-    # into race 2.
+    # Advance to the next race (no confirmation); the page reloads into
+    # race 2.
     page.click("#next-race-btn")
-    page.locator("#next-race-modal.active").wait_for(timeout=2000)
-    page.click("#next-race-confirm-btn")
     page.locator(".page-subtitle", has_text="Race 2").wait_for(timeout=10000)
 
     assert errors == []

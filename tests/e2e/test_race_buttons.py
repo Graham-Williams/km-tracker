@@ -1,0 +1,189 @@
+"""End-to-end: the race page's two big action buttons.
+
+Before a course lands the page offers exactly one thing to press, a big Spin
+button; Half Veto and Next Race are not shown. Once a course lands (spin or
+manual override) Spin goes away and Half Veto + Next Race take its place.
+Anything that throws the course away (a voto, a successful half veto) goes
+back to Spin.
+
+Next Race (and Complete Cup on the last race) posts straight away, with no
+confirmation step, and only once however fast it is tapped (#97).
+
+Sessions are seeded straight into the DB and instant mode (skip-animations)
+is switched on before the page loads, so a landing takes milliseconds rather
+than the 4-5.5s spin.
+"""
+
+from playwright.sync_api import expect
+
+from db import get_connection
+from maps import courses_for
+
+SKIP_ANIM = "try { localStorage.setItem('km-skip-anim', '1'); } catch (e) {}"
+
+
+def _seed_session(db_path, races=0, edition="wii"):
+    """An in-progress two-player cup with `races` distinct courses played."""
+    conn = get_connection(db_path)
+    cup_id = conn.execute(
+        "INSERT INTO cups (date, status, game_edition) "
+        "VALUES ('2026-09-02 20:00:00', 'in_progress', ?)",
+        (edition,),
+    ).lastrowid
+    for name in ("Alice", "Bob"):
+        pid = conn.execute(
+            "INSERT INTO players (name, has_line, line) VALUES (?, 0, 0)", (name,)
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO cup_players (cup_id, player_id) VALUES (?, ?)", (cup_id, pid)
+        )
+    for n, course in enumerate(courses_for(edition)[:races], start=1):
+        conn.execute(
+            "INSERT INTO races (cup_id, race_number, map) VALUES (?, ?, ?)",
+            (cup_id, n, course),
+        )
+    conn.commit()
+    conn.close()
+    return cup_id
+
+
+def _open(page, base_url, _server, races=0):
+    cup_id = _seed_session(_server["db_path"], races)
+    page.add_init_script(SKIP_ANIM)
+    page.goto(f"{base_url}/cup-session/{cup_id}")
+    return cup_id
+
+
+def _land(page):
+    page.click("#spin-btn")
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+
+
+def _expect_spin_state(page):
+    expect(page.locator("#spin-btn")).to_be_visible()
+    expect(page.locator("#spin-btn")).to_be_enabled()
+    expect(page.locator("#half-veto-btn")).to_be_hidden()
+    expect(page.locator("#next-race-btn, #complete-btn")).to_be_hidden()
+
+
+def _expect_landed_state(page):
+    expect(page.locator("#spin-btn")).to_be_hidden()
+    expect(page.locator("#half-veto-btn")).to_be_visible()
+    expect(page.locator("#half-veto-btn")).to_be_enabled()
+    action = page.locator("#next-race-btn, #complete-btn")
+    expect(action).to_be_visible()
+    expect(action).to_be_enabled()
+
+
+def test_before_a_course_lands_only_spin_is_offered(page, base_url, _server):
+    _open(page, base_url, _server)
+    _expect_spin_state(page)
+
+
+def test_a_landed_course_swaps_spin_for_half_veto_and_next_race(page, base_url, _server):
+    _open(page, base_url, _server)
+    _land(page)
+    _expect_landed_state(page)
+    expect(page.locator("#next-race-btn")).to_have_text("Next Race")
+
+
+def test_manual_override_lands_in_the_two_button_state(page, base_url, _server):
+    _open(page, base_url, _server)
+    page.select_option("#manual-override", "0")
+    page.locator("#wheel-label.visible").wait_for(timeout=5000)
+    _expect_landed_state(page)
+
+
+def test_voto_goes_back_to_spin(page, base_url, _server):
+    _open(page, base_url, _server)
+    _land(page)
+    page.click("#voto-btn")
+    page.click("#voto-confirm-btn")
+    expect(page.locator("#voto-remaining")).to_have_text("3")
+    _expect_spin_state(page)
+
+
+def test_successful_half_veto_goes_back_to_spin(page, base_url, _server):
+    """The coin flip is random server-side, so its answer is fixed here."""
+    _open(page, base_url, _server)
+    page.route(
+        "**/half-veto",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "remaining": 1}',
+        ),
+    )
+    _land(page)
+    page.click("#half-veto-btn")
+    page.locator("#player-picker li").first.click()
+    page.click("#coin-ok-btn")
+    _expect_spin_state(page)
+
+
+def test_failed_half_veto_keeps_the_course_and_both_buttons(page, base_url, _server):
+    _open(page, base_url, _server)
+    page.route(
+        "**/half-veto",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": false, "remaining": 1}',
+        ),
+    )
+    _land(page)
+    page.click("#half-veto-btn")
+    page.locator("#player-picker li").first.click()
+    page.click("#coin-ok-btn")
+    _expect_landed_state(page)
+
+
+def test_next_race_posts_once_on_a_double_tap_with_no_confirmation(page, base_url, _server):
+    """A double tap fires exactly one POST, both buttons lock while it is in
+    flight, no modal opens, and the page advances to race 2 (#97)."""
+    _open(page, base_url, _server)
+    posts = []
+    page.on(
+        "request",
+        lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/next-race") else None,
+    )
+    held = []
+    page.route("**/next-race", lambda route: held.append(route))
+    _land(page)
+
+    page.dblclick("#next-race-btn")
+    page.wait_for_timeout(300)
+    assert len(held) == 1, f"expected one in-flight next-race POST, got {len(held)}"
+    expect(page.locator("#next-race-btn")).to_be_disabled()
+    expect(page.locator("#half-veto-btn")).to_be_disabled()
+    expect(page.locator(".modal-overlay.active")).to_have_count(0)
+    expect(page.locator("#next-race-modal")).to_have_count(0)
+
+    held[0].continue_()
+    page.locator(".page-subtitle", has_text="Race 2 of 4").wait_for(timeout=10000)
+    assert len(posts) == 1
+
+
+def test_complete_cup_goes_straight_to_score_entry(page, base_url, _server):
+    cup_id = _open(page, base_url, _server, races=3)
+    expect(page.locator(".page-subtitle")).to_contain_text("Race 4 of 4")
+    _land(page)
+    expect(page.locator("#complete-btn")).to_have_text("Complete Cup")
+    page.click("#complete-btn")
+    page.wait_for_url(f"**/cup-session/{cup_id}/complete", timeout=5000)
+    page.locator("#cup-form").wait_for(timeout=5000)
+
+
+def test_next_race_is_re_enabled_when_the_page_is_shown_again(page, base_url, _server):
+    """Back/forward cache and Firefox's form-state restore can bring the race
+    page back with Next Race still disabled from the POST that navigated away
+    (#97). Every pageshow re-enables the landed course's buttons."""
+    _open(page, base_url, _server)
+    _land(page)
+    page.evaluate(
+        "document.getElementById('next-race-btn').disabled = true;"
+        "document.getElementById('half-veto-btn').disabled = true;"
+    )
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+    expect(page.locator("#next-race-btn")).to_be_enabled()
+    expect(page.locator("#half-veto-btn")).to_be_enabled()
