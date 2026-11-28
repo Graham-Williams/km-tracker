@@ -874,6 +874,49 @@ def format_cup_date(dt):
     return f"{dt.year:04d}-{dt:%m-%d %H:%M:%S}"
 
 
+# JS getTimezoneOffset() never exceeds ±14 h; a full day is a safe ceiling.
+MAX_TZ_OFFSET_MINUTES = 1440
+# cups.date is compared and sorted as text, so only plausible years are stored.
+MIN_CUP_YEAR = 2000
+MAX_CUP_YEAR = 2100
+
+
+def parse_tz_offset(raw):
+    """The browser's tz_offset (minutes, UTC minus local) as an int (#90).
+
+    Blank means 0 (the date is taken as UTC). Raises InvalidInput on a
+    non-number or anything beyond ±MAX_TZ_OFFSET_MINUTES: an unbounded offset
+    shifted the date by years and stored rows like '128-10-08 23:20:00'.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return 0
+    try:
+        minutes = int(raw)
+    except ValueError:
+        raise InvalidInput("Invalid date format.")
+    if not (-MAX_TZ_OFFSET_MINUTES <= minutes <= MAX_TZ_OFFSET_MINUTES):
+        raise InvalidInput("Timezone offset is out of range.")
+    return minutes
+
+
+def local_date_to_utc(date_str, tz_offset_raw):
+    """A datetime-local form value plus tz_offset as the stored UTC date
+    string. Raises InvalidInput for a malformed date, an out-of-range offset,
+    or a resulting year outside MIN_CUP_YEAR..MAX_CUP_YEAR (#90)."""
+    try:
+        local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        raise InvalidInput("Invalid date format.")
+    try:
+        utc_dt = local_dt + timedelta(minutes=parse_tz_offset(tz_offset_raw))
+    except OverflowError:
+        utc_dt = None
+    if utc_dt is None or not (MIN_CUP_YEAR <= utc_dt.year <= MAX_CUP_YEAR):
+        raise InvalidInput(f"Date must be between {MIN_CUP_YEAR} and {MAX_CUP_YEAR}.")
+    return format_cup_date(utc_dt)
+
+
 def default_roster_players(conn):
     """Players preselected on the new-cup forms: the roster of the last cup.
 
@@ -1166,15 +1209,9 @@ def create_cup():
 
     if date_str:
         try:
-            local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
-            if tz_offset:
-                offset_minutes = int(tz_offset)
-                utc_dt = local_dt + timedelta(minutes=offset_minutes)
-            else:
-                utc_dt = local_dt
-            date_utc = format_cup_date(utc_dt)
-        except (ValueError, OverflowError):
-            flash("Invalid date format.")
+            date_utc = local_date_to_utc(date_str, tz_offset)
+        except InvalidInput as e:
+            flash(str(e))
             return redirect(url_for("cups"))
     else:
         # Second precision (not :00) so same-minute auto-dated cups don't collide
@@ -1328,16 +1365,10 @@ def update_cup(cup_id):
         return redirect(url_for("edit_cup", cup_id=cup_id))
 
     try:
-        local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
-        if tz_offset:
-            offset_minutes = int(tz_offset)
-            utc_dt = local_dt + timedelta(minutes=offset_minutes)
-        else:
-            utc_dt = local_dt
-        date_utc = format_cup_date(utc_dt)
-    except (ValueError, OverflowError):
+        date_utc = local_date_to_utc(date_str, tz_offset)
+    except InvalidInput as e:
         conn.close()
-        flash("Invalid date format.")
+        flash(str(e))
         return redirect(url_for("edit_cup", cup_id=cup_id))
 
     try:
@@ -2905,21 +2936,17 @@ def cup_session_submit(cup_id):
     notes = request.form.get("notes", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
-    # Parse date or keep existing
+    # Parse date or keep existing. A bad date or offset rejects the submit
+    # (#90) rather than being dropped silently.
     date_str = request.form.get("date", "").strip()
+    date_utc = None
     if date_str:
         try:
-            local_dt = datetime.strptime(date_str, "%Y-%m-%dT%H:%M")
-            if tz_offset:
-                offset_minutes = int(tz_offset)
-                utc_dt = local_dt + timedelta(minutes=offset_minutes)
-            else:
-                utc_dt = local_dt
-            date_utc = format_cup_date(utc_dt)
-        except (ValueError, OverflowError):
-            date_utc = None
-    else:
-        date_utc = None
+            date_utc = local_date_to_utc(date_str, tz_offset)
+        except InvalidInput as e:
+            conn.close()
+            flash(str(e))
+            return redirect(url_for("cup_session_complete", cup_id=cup_id))
 
     try:
         scores_data = parse_scores_from_form(request.form)

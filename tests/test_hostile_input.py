@@ -658,3 +658,82 @@ def test_photo_json_endpoints_reject_non_object_json(client, monkeypatch, endpoi
 
     assert resp.status_code == 400
     assert "error" in resp.get_json()
+
+
+# =============================================================================
+# tz_offset and date bounds (#90)
+# =============================================================================
+
+
+def _cup_post(date, tz_offset):
+    return {
+        "date": date,
+        "tz_offset": tz_offset,
+        "player_ids[]": ["1"],
+        "scores[]": ["50"],
+        "lines[]": ["0"],
+    }
+
+
+@pytest.mark.parametrize(
+    "date, tz_offset, message",
+    [
+        ("2026-09-18T12:00", "999999999", b"Timezone offset"),
+        ("2026-09-18T12:00", "1441", b"Timezone offset"),
+        ("2026-09-18T12:00", "-1441", b"Timezone offset"),
+        ("0001-01-01T00:00", "", b"between 2000 and 2100"),
+        ("1999-12-31T23:59", "0", b"between 2000 and 2100"),
+        ("2101-01-01T00:00", "0", b"between 2000 and 2100"),
+        # In range locally, pushed past 2100 by the offset.
+        ("2100-12-31T23:00", "120", b"between 2000 and 2100"),
+    ],
+)
+def test_create_cup_rejects_out_of_range_tz_offset_or_date(client, date, tz_offset, message):
+    create_player(client, "Alice")
+    response = client.post("/cups", data=_cup_post(date, tz_offset), follow_redirects=True)
+    assert message in response.data
+    assert _count("cups") == 0
+
+
+@pytest.mark.parametrize(
+    "date, tz_offset, stored",
+    [
+        ("2026-09-18T12:00", "1440", "2026-09-19 12:00:00"),
+        ("2026-09-18T12:00", "-1440", "2026-09-17 12:00:00"),
+        ("2000-01-01T00:00", "0", "2000-01-01 00:00:00"),
+        ("2100-12-31T23:59", "", "2100-12-31 23:59:00"),
+    ],
+)
+def test_create_cup_accepts_the_bounds(client, date, tz_offset, stored):
+    create_player(client, "Alice")
+    client.post("/cups", data=_cup_post(date, tz_offset))
+    assert _count("cups", "date = ?", (stored,)) == 1
+
+
+def test_update_cup_rejects_out_of_range_tz_offset(client):
+    create_player(client, "Alice")
+    client.post("/cups", data=_cup_post("2026-09-18T12:00", "0"))
+    response = client.post(
+        "/cups/1/edit", data=_cup_post("2026-09-18T12:00", "999999999"), follow_redirects=True
+    )
+    assert b"Timezone offset" in response.data
+    assert _count("cups", "date = '2026-09-18 12:00:00'") == 1
+
+
+def test_update_cup_rejects_out_of_range_date(client):
+    create_player(client, "Alice")
+    client.post("/cups", data=_cup_post("2026-09-18T12:00", "0"))
+    response = client.post(
+        "/cups/1/edit", data=_cup_post("0001-01-01T00:00", ""), follow_redirects=True
+    )
+    assert b"between 2000 and 2100" in response.data
+    assert _count("cups", "date = '2026-09-18 12:00:00'") == 1
+
+
+def test_session_completion_rejects_out_of_range_tz_offset(client):
+    cup_id = _start_session(client, player_ids=("1",))
+    data = _cup_post("2026-09-18T12:00", "999999999")
+    response = client.post(f"/cup-session/{cup_id}/complete", data=data, follow_redirects=True)
+    assert b"Timezone offset" in response.data
+    assert _count("cups", "status = 'in_progress'") == 1
+    assert _count("scores") == 0

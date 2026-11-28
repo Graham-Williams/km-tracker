@@ -292,11 +292,12 @@ def _stored_date(cup_id):
 
 @pytest.mark.parametrize("path", FORMS)
 def test_cup_created_with_a_mistyped_year_is_not_the_last_cup(client, path):
-    """cups.date sorts as text, so year 0026 must be stored zero-padded."""
+    """cups.date sorts as text, so a year like 0026 is refused outright (#90)
+    rather than stored where it would sort wrongly."""
     _setup_players(client)
     create_cup_with_scores(client, "0026-10-11T20:00", [(3, 9)])
     create_cup_with_scores(client, "2026-10-11T20:00", [(1, 50), (2, 40)])
-    assert _stored_date(1) == "0026-10-11 20:00:00"
+    assert _stored_date(1) == "2026-10-11 20:00:00"
     assert _preselected(client, path) == {1, 2}
 
 
@@ -316,5 +317,5 @@ def test_cup_edited_to_a_mistyped_year_is_not_the_last_cup(client, path):
             "lines[]": ["0"],
         },
     )
-    assert _stored_date(1) == "0300-01-01 10:00:00"
+    assert _stored_date(1) == "2026-03-15 20:00:00"  # the edit was refused (#90)
     assert _preselected(client, path) == {1, 2}
