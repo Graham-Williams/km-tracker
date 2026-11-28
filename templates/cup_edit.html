@@ -188,13 +188,26 @@
 {% endif %}
 
 <script>
-    document.getElementById("tz-offset").value = new Date().getTimezoneOffset();
+    // tz_offset must be the offset AT THE ENTERED DATE, not today's (#118):
+    // the field shows the stored UTC time in the cup date's own offset, so
+    // sending today's offset shifted the time an hour on every save across a
+    // DST change. A datetime-local value without a zone parses as local time.
+    var tzOffsetInput = document.getElementById("tz-offset");
+    var cupDateInput = document.getElementById("cup-date");
+    function offsetForEnteredDate() {
+        var entered = new Date(cupDateInput.value);
+        return isNaN(entered) ? new Date().getTimezoneOffset() : entered.getTimezoneOffset();
+    }
     var utcStr = "{{ cup.date }}";
     var d = new Date(utcStr.replace(" ", "T") + "Z");
     if (!isNaN(d)) {
         d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-        document.getElementById("cup-date").value = d.toISOString().slice(0, 16);
+        cupDateInput.value = d.toISOString().slice(0, 16);
     }
+    tzOffsetInput.value = offsetForEnteredDate();
+    document.getElementById("cup-form").addEventListener("submit", function() {
+        tzOffsetInput.value = offsetForEnteredDate();
+    });
 
     var allPlayers = [
         {% for p in all_players %}

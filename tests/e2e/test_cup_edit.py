@@ -9,12 +9,14 @@ Cups are seeded straight into the DB: a Switch cup can only be created through
 the live session flow, and the edit page is what's under test here.
 """
 
+import pytest
+
 from db import get_connection
 
 MISALIGNED = "Player and score fields are misaligned."
 
 
-def _seed_cup(db_path, edition, players):
+def _seed_cup(db_path, edition, players, date="2026-09-01 20:00:00"):
     """Seed a completed cup. players: list of (name, has_line, line, score).
 
     Returns {name: player_id}.
@@ -22,7 +24,7 @@ def _seed_cup(db_path, edition, players):
     conn = get_connection(db_path)
     cur = conn.execute(
         "INSERT INTO cups (date, status, game_edition) VALUES (?, 'completed', ?)",
-        ("2026-09-01 20:00:00", edition),
+        (date, edition),
     )
     cup_id = cur.lastrowid
     ids = {}
@@ -119,3 +121,31 @@ def test_edit_remove_then_readd_player_saves_all(page, base_url, _server):
         "Bob": (50, 5),
         "Carol": (40, -3),
     }
+
+
+def _stored_date(db_path, cup_id):
+    conn = get_connection(db_path)
+    date = conn.execute("SELECT date FROM cups WHERE id = ?", (cup_id,)).fetchone()["date"]
+    conn.close()
+    return date
+
+
+# One date in each half of the year, so whichever side of a DST change today
+# falls on, one case has the cup's date on the other side (#118).
+@pytest.mark.parametrize("stored", ["2026-01-15 19:00:00", "2026-07-15 19:00:00"])
+def test_edit_cup_round_trip_preserves_date_across_dst(browser, base_url, _server, stored):
+    """Saving an unchanged cup must not move its time. The page displays the
+    UTC date with that date's own offset, so it must submit that offset too,
+    not today's."""
+    db = _server["db_path"]
+    cup_id, _ = _seed_cup(db, "wii", [("Alice", False, 0, 60)], date=stored)
+    context = browser.new_context(timezone_id="America/New_York")
+    try:
+        page = context.new_page()
+        page.goto(f"{base_url}/cups/{cup_id}/edit")
+        shown = page.input_value("#cup-date")
+        assert shown == stored[:10] + ("T14:00" if "-01-" in stored else "T15:00")
+        _save(page, base_url)
+    finally:
+        context.close()
+    assert _stored_date(db, cup_id) == stored

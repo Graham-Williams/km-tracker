@@ -521,6 +521,13 @@ must not regress:
   door matches what the wheel offers. The race page's Confirm button disables
   itself while its POST is in flight (re-enabled on failure). The completion
   form's `race_N` overrides are not checked for repeats.
+- **Cup edit keeps its time across DST (#118):** `cup_edit.html` submits
+  `tz_offset` computed from the entered datetime-local value
+  (`new Date(value).getTimezoneOffset()`, refreshed on submit), the same offset
+  it used to display the stored UTC date, so an unchanged save round-trips.
+  Covered by `tests/e2e/test_cup_edit.py::test_edit_cup_round_trip_preserves_date_across_dst`
+  (a New York browser context, a January and a July cup). `cup_new.html` and
+  the completion form still send today's offset.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also
