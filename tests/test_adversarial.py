@@ -374,3 +374,31 @@ def test_zero_is_still_a_valid_score(client):
     client.post("/cups", data=_cup_form(["0", "0"], scores=("0", "20")))
 
     assert _scores_by_player(1)[1][0] == 0
+
+
+# --- /cups/<id>/edit only edits a completed cup --------------------------------
+
+
+def _cancelled_cup(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
+    client.post("/cup-session/1/cancel")
+    assert _cup_state(1)[0][2] == "cancelled"
+    return 1
+
+
+def test_edit_page_404s_for_a_cancelled_cup(client):
+    cup_id = _cancelled_cup(client)
+    assert client.get(f"/cups/{cup_id}/edit").status_code == 404
+
+
+def test_edit_cup_writes_nothing_to_a_cancelled_cup(client):
+    cup_id = _cancelled_cup(client)
+    before = _cup_state(cup_id)
+
+    resp = client.post(f"/cups/{cup_id}/edit", data=_cup_form(["0", "0"], scores=("50", "40")))
+
+    assert resp.status_code == 404
+    assert _cup_state(cup_id) == before
+    assert before[1] == 0  # still no scores: #129's invariant holds

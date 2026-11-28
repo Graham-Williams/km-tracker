@@ -1311,7 +1311,10 @@ def create_cup():
 def edit_cup(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, game_edition, first_edition FROM cups WHERE id = ? AND deleted_at IS NULL",
+        # Only a finished cup is edited here: a live cup is played from its
+        # session page (#120) and a cancelled cup has no scores to edit (#129).
+        "SELECT id, date, notes, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -1379,6 +1382,10 @@ def update_cup(cup_id):
         conn.close()
         flash("This cup is still in progress. Finish it from the cup session.")
         return redirect(url_for("cup_session_race", cup_id=cup_id))
+    if cup["status"] != "completed":
+        # A cancelled cup carries no scores (#129); writing some here broke that.
+        conn.close()
+        abort(404)
 
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None
@@ -1439,10 +1446,17 @@ def update_cup(cup_id):
     clear_blocks_if_not_mixed(cup, scores_data)
 
     try:
-        conn.execute(
-            "UPDATE cups SET date = ?, notes = ? WHERE id = ?",
+        # The status test sits in the UPDATE too, and the scores are written
+        # only when it hit the row, so a cup whose status changed since the
+        # check above takes nothing.
+        result = conn.execute(
+            "UPDATE cups SET date = ?, notes = ? "
+            "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
             (date_utc, notes, cup_id),
         )
+        if result.rowcount == 0:
+            conn.rollback()
+            abort(404)
         # Empty here means the cup had no scores at the guard above; skip the
         # DELETE so scores a concurrent request saved since then survive.
         if scores_data:

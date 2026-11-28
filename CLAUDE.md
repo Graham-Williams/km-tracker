@@ -514,7 +514,10 @@ must not regress:
   renders Edit/Delete only on rows whose cup is live (`editable` in its SELECT).
 - **Cup edit on a live cup (#120):** `POST /cups/<id>/edit` refuses an
   `in_progress` cup (flash + redirect to its session page, nothing written).
-  A live cup's scores are written once, by the completion form.
+  A live cup's scores are written once, by the completion form. Any other
+  non-`completed` cup (cancelled) is a 404 on both GET and POST, and the
+  date/notes UPDATE carries `status = 'completed'` with the scores written only
+  when it hit the row, so a cancelled cup never gains scores (#129).
 - **Soft delete vs. a live cup (#71):** `POST /cups/<id>/delete` refuses an
   `in_progress` cup (flash; the status test is in the UPDATE). Every cup-session
   lookup also filters `deleted_at IS NULL`: `get_in_progress_cup`,
