@@ -972,21 +972,32 @@ def index():
 MAX_PLAYER_NAME_LENGTH = 30
 
 
-def clean_player_name(raw):
+_NAME_BREAKING_CATEGORIES = ("Cc", "Zl", "Zp")
+
+
+def clean_player_name(raw, current=None):
     """A submitted player name, ready to store (#87).
 
-    Drops control characters and the Unicode line/paragraph separators (a
-    newline or U+2028 in a name broke the inline JS on the cup forms), then
-    trims. Format characters (Cf) are kept: emoji ZWJ sequences need them.
-    Raises InvalidInput for an empty result or one over MAX_PLAYER_NAME_LENGTH,
-    the cap the forms' maxlength already implies.
+    Each run of control characters and Unicode line/paragraph separators (a
+    newline or U+2028 in a name broke the inline JS on the cup forms) becomes
+    one space, so "tab<TAB>name" reads "tab name"; then the name is trimmed.
+    Format characters (Cf) are kept: emoji ZWJ sequences need them.
+    Raises InvalidInput for an empty result, or for one over
+    MAX_PLAYER_NAME_LENGTH (the cap the forms' maxlength implies) unless it is
+    the player's `current` name unchanged: a legacy long name mustn't block
+    editing that player's line.
     """
-    name = "".join(
-        ch for ch in (raw or "") if unicodedata.category(ch) not in ("Cc", "Zl", "Zp")
-    ).strip()
+    parts = []
+    for ch in raw or "":
+        if unicodedata.category(ch) in _NAME_BREAKING_CATEGORIES:
+            if parts and parts[-1] != " ":
+                parts.append(" ")
+        else:
+            parts.append(ch)
+    name = "".join(parts).strip()
     if not name:
         raise InvalidInput("Name cannot be empty.")
-    if len(name) > MAX_PLAYER_NAME_LENGTH:
+    if len(name) > MAX_PLAYER_NAME_LENGTH and name != current:
         raise InvalidInput(f"Name must be {MAX_PLAYER_NAME_LENGTH} characters or fewer.")
     return name
 
@@ -1074,13 +1085,13 @@ def edit_player(player_id):
 def update_player(player_id):
     conn = get_connection()
     player = conn.execute(
-        "SELECT id FROM players WHERE id = ?", (player_id,)
+        "SELECT id, name FROM players WHERE id = ?", (player_id,)
     ).fetchone()
     if player is None:
         conn.close()
         abort(404)
     try:
-        name = clean_player_name(request.form.get("name"))
+        name = clean_player_name(request.form.get("name"), current=player["name"])
     except InvalidInput as e:
         conn.close()
         flash(str(e))

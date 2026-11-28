@@ -471,10 +471,11 @@ is generated in-process and the JWKS fetch is monkeypatched):
     (`"x"`, `5`, `true`, `[1]`, `null`) and a deeply nested body that makes the
     stdlib parser raise `RecursionError`. New JSON endpoints should use it.
   - **Player names (#87):** `clean_player_name()` (player create and edit)
-    drops control characters and U+2028/U+2029 (keeping format characters, so
-    emoji ZWJ sequences survive), trims, and rejects an empty result or one
-    over `MAX_PLAYER_NAME_LENGTH` (30, matching the forms' `maxlength`) with a
-    flash. The cup forms embed names in inline JS as `{{ p.name|tojson }}`,
+    turns each run of control characters and U+2028/U+2029 into one space
+    (keeping format characters, so emoji ZWJ sequences survive), trims, and
+    rejects an empty result or one over `MAX_PLAYER_NAME_LENGTH` (30, matching
+    the forms' `maxlength`) with a flash. The cap skips an unchanged name on
+    edit, so a legacy long name doesn't block editing that player's line. The cup forms embed names in inline JS as `{{ p.name|tojson }}`,
     never `"{{ p.name }}"` (HTML escaping doesn't stop a newline or U+2028
     ending the string), and the "Add a player" rows set the name with
     `textContent`, never `innerHTML`: with `tojson` the JS string holds the

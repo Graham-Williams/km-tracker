@@ -746,7 +746,7 @@ def test_session_completion_rejects_out_of_range_tz_offset(client):
 # Player names in inline JS, and the name rules (#87)
 # =============================================================================
 
-JS_BREAKING_NAME = "Toad\nJr\r   \"q\" </script>"
+JS_BREAKING_NAME = "Toad\nJr\r\u2028\u2029 \"q\" </script>"
 
 
 def _all_players_literal(html):
@@ -772,7 +772,7 @@ def test_player_name_with_line_breaks_keeps_the_inline_js_valid(client, path):
     literal = _all_players_literal(html)
 
     # No raw line terminator may sit inside the JS string literal...
-    for ch in ("\n", "\r", " ", " "):
+    for ch in ("\n", "\r", "\u2028", "\u2029"):
         assert ch not in literal.split("name: ", 1)[1].split(", line:", 1)[0]
     # ...the script must not be closed early by the name...
     assert "</script>" not in literal
@@ -781,21 +781,40 @@ def test_player_name_with_line_breaks_keeps_the_inline_js_valid(client, path):
     assert json.loads(name_literal) == JS_BREAKING_NAME
 
 
-def test_create_player_strips_control_characters(client):
-    client.post("/players", data={"name": "Toad\nJr\t\x00 "})
+def _only_player_name():
     conn = get_connection()
     name = conn.execute("SELECT name FROM players").fetchone()["name"]
     conn.close()
-    assert name == "ToadJr"
+    return name
 
 
-def test_edit_player_strips_control_characters(client):
+def test_create_player_turns_control_characters_into_a_space(client):
+    client.post("/players", data={"name": "tab\tname\n\x00\u2028"})
+    assert _only_player_name() == "tab name"
+
+
+def test_edit_player_turns_a_line_break_into_one_space(client):
     create_player(client, "Toad")
     client.post("/players/1/edit", data={"name": "Toad\r\nJr"})
+    assert _only_player_name() == "Toad Jr"
+
+
+def test_legacy_long_name_does_not_block_a_line_edit(client):
+    """The 30-character cap applies to a new name, not to keeping an old one."""
+    legacy = "L" * 40
+    _insert_player_directly(legacy)
+    client.post("/players/1/edit", data={"name": legacy, "has_line": "on", "line": "4"})
     conn = get_connection()
-    name = conn.execute("SELECT name FROM players").fetchone()["name"]
+    row = conn.execute("SELECT name, line, has_line FROM players").fetchone()
     conn.close()
-    assert name == "ToadJr"
+    assert (row["name"], row["line"], row["has_line"]) == (legacy, 4, 1)
+
+
+def test_renaming_to_another_long_name_is_still_capped(client):
+    _insert_player_directly("L" * 40)
+    response = client.post("/players/1/edit", data={"name": "M" * 40}, follow_redirects=True)
+    assert b"30 characters" in response.data
+    assert _only_player_name() == "L" * 40
 
 
 def test_create_player_rejects_a_name_over_30_characters(client):
