@@ -12,5 +12,5 @@ services:
   app:
     environment:
       - APP_HOST=${APP_HOST:-km.graham-williams.com}
-      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN}
-      - CF_ACCESS_AUD=${CF_ACCESS_AUD}
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
