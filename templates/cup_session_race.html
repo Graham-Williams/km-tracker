@@ -298,8 +298,13 @@
         <button id="voto-btn" class="btn btn-secondary" disabled>Voto</button>
         <select id="manual-override">
             <option value="">Manual override...</option>
+            {# Only courses not yet played on this console (#97): the same
+               per-console filter as the wheel, so the override can't offer
+               what next-race refuses. The value stays the COURSES index. #}
             {% for course in all_courses %}
+            {% if course not in played_maps %}
             <option value="{{ loop.index0 }}">{{ course }} ({{ loop.index }})</option>
+            {% endif %}
             {% endfor %}
         </select>
         <button id="mute-btn" class="btn btn-ghost btn-sm" aria-label="Toggle sound" aria-pressed="false">🔊</button>

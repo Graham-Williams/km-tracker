@@ -541,8 +541,11 @@ must not regress:
   (400 JSON) a course already in `played_maps_for_edition` for this race's
   console, the same filter the wheel uses in `cup_session_spin`, so the write
   door matches what the wheel offers. The race page's Confirm button disables
-  itself while its POST is in flight (re-enabled on failure). The completion
-  form's `race_N` overrides are not checked for repeats.
+  itself while its POST is in flight (re-enabled on failure), and its
+  manual-override dropdown lists only the courses not yet in `played_maps` for
+  this race's console (option values stay the `COURSES` index), so the UI never
+  offers what the server refuses. The completion form's `race_N` overrides are
+  not checked for repeats.
 - **Cup edit keeps its time across DST (#118):** `cup_edit.html` submits
   `tz_offset` computed from the entered datetime-local value
   (`new Date(value).getTimezoneOffset()`, refreshed on submit), the same offset
