@@ -422,3 +422,46 @@ def test_cancel_of_a_completed_cup_keeps_its_scores(client):
     snap = _snapshot(cup_id)
     assert snap["status"] == "completed"
     assert len(snap["scores"]) == 3
+
+
+def _race_maps(cup_id):
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT map FROM races WHERE cup_id = ? ORDER BY race_number", (cup_id,)
+    ).fetchall()
+    conn.close()
+    return [r["map"] for r in rows]
+
+
+def test_next_race_rejects_a_course_already_played_in_this_cup(client):
+    """Issue #97: the write door enforces the wheel's no-repeat rule."""
+    _setup_players(client)
+    cup_id = _start_session(client)
+    first = client.post(f"/cup-session/{cup_id}/next-race", json={"map": "Rainbow Road"})
+    assert first.status_code == 200
+
+    # A double-click resends the same course for the next race.
+    resp = client.post(f"/cup-session/{cup_id}/next-race", json={"map": "Rainbow Road"})
+
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+    assert _race_maps(cup_id) == ["Rainbow Road"]
+
+
+def test_next_race_allows_a_shared_course_name_on_the_other_console(client, monkeypatch):
+    """Per console: Wii Rainbow Road doesn't use up MK8DX Rainbow Road."""
+    import app as appmod
+
+    monkeypatch.setattr(appmod, "flip_first_console", lambda: "wii")
+    _setup_players(client)
+    client.post(
+        "/cup-session/new", data={"player_ids[]": ["1", "2"], "game_edition": "mixed"}
+    )
+    for course in ["Rainbow Road", "Coconut Mall", "Rainbow Road"]:
+        assert (
+            client.post("/cup-session/1/next-race", json={"map": course}).status_code == 200
+        )
+    # ...but not twice on the Switch half.
+    resp = client.post("/cup-session/1/next-race", json={"map": "Rainbow Road"})
+    assert resp.status_code == 400
+    assert _race_maps(1) == ["Rainbow Road", "Coconut Mall", "Rainbow Road"]

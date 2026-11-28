@@ -515,6 +515,12 @@ must not regress:
   and the completion form flash + redirect and write nothing. There is
   deliberately no upper bound (it depends on races played; a product decision
   still open). The standalone `/scores` routes don't apply this check.
+- **No repeat courses, per console (#97):** `cup_session_next_race` rejects
+  (400 JSON) a course already in `played_maps_for_edition` for this race's
+  console, the same filter the wheel uses in `cup_session_spin`, so the write
+  door matches what the wheel offers. The race page's Confirm button disables
+  itself while its POST is in flight (re-enabled on failure). The completion
+  form's `race_N` overrides are not checked for repeats.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also

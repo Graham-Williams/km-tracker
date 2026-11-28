@@ -2694,9 +2694,10 @@ def cup_session_next_race(cup_id):
     # Order matters: the race NUMBER decides which console this race is on for a
     # mixed cup, so the count/cap check must run BEFORE the course check (it used
     # to be the other way round, when every race shared one track list).
-    race_count = conn.execute(
-        "SELECT COUNT(*) as cnt FROM races WHERE cup_id = ?", (cup_id,)
-    ).fetchone()["cnt"]
+    races = conn.execute(
+        "SELECT race_number, map FROM races WHERE cup_id = ?", (cup_id,)
+    ).fetchall()
+    race_count = len(races)
 
     if race_count >= MAX_RACES:
         conn.close()
@@ -2711,6 +2712,13 @@ def cup_session_next_race(cup_id):
     if map_name not in courses_for_race(cup, race_number):
         conn.close()
         return jsonify({"error": "Invalid course for this edition"}), 400
+
+    # No repeats within a cup, per console (#97): the same filter the wheel
+    # applies in cup_session_spin, so a double-click or a crafted POST can't
+    # record a course the wheel would never offer.
+    if map_name in played_maps_for_edition(cup, races, race_edition(cup, race_number)):
+        conn.close()
+        return jsonify({"error": "That course was already played in this cup"}), 400
 
     try:
         conn.execute(

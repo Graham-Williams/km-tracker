@@ -755,14 +755,15 @@ def test_next_race_404_for_completed_cup(client):
     assert response.status_code == 404
 
 
-def test_next_race_allows_duplicate_map_name(client):
-    """Manual override can play the same map twice — only race_number is unique per cup."""
+def test_next_race_rejects_duplicate_map_name(client):
+    """A course already played on this console can't be recorded again (#97),
+    whether it comes from the manual override or a double-click."""
     _setup_players(client)
     _create_session(client, ["1", "2"])
     client.post("/cup-session/1/next-race", json={"map": "Coconut Mall"})
     response = client.post("/cup-session/1/next-race", json={"map": "Coconut Mall"})
-    data = json.loads(response.data)
-    assert data["race_number"] == 2
+    assert response.status_code == 400
+    assert "already played" in json.loads(response.data)["error"]
 
 
 # =============================================================================
