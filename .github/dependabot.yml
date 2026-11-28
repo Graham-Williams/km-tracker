@@ -64,14 +64,15 @@ updates:
       # Same floor as pip above: majors are deliberate, and security updates
       # bypass this file.
       #
-      # NOTE for whoever reads this next: this repo pins its actions to floating
-      # major tags (`actions/checkout@v4`, `actions/setup-python@v5`). Dependabot
-      # cannot see patch/minor movement inside a floating major tag, so with
-      # majors ignored the github-actions stream here goes quiet rather than
-      # merely getting quieter. That is the intended trade for now - the actions
-      # are working and a major bump is a deliberate change. To get the useful
-      # minor/patch stream back, pin the actions by commit SHA with a `# vX.Y.Z`
-      # comment (as graham-williams.com and hopper-dashboard already do) and
-      # this group starts producing the lightweight PRs it is built for.
+      # Every `uses:` in the workflows is pinned to a full commit SHA with a
+      # `# vX.Y.Z` comment (#109), as graham-williams.com and hopper-dashboard
+      # do. That is what makes this group useful: Dependabot tracks the SHA and
+      # the version comment, so it can see minor/patch releases and offer them
+      # here (it cannot see movement inside a floating major tag like `@v4`,
+      # which left this stream silent). A SHA pin also cannot be repointed at
+      # different code the way a moving tag can. Keep new actions pinned the
+      # same way: `owner/action@<40-char commit SHA> # vX.Y.Z`, resolving the
+      # SHA from the release tag (dereferenced to the commit, not the tag
+      # object).
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
