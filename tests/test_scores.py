@@ -277,3 +277,26 @@ def test_scores_page_offers_actions_only_on_the_live_cup(client):
 
     assert len(rows["Alice"]) == 2  # edit + delete
     assert rows["Bob"] == []
+
+
+def test_create_score_rejects_a_negative_score(client):
+    """Same rule as the cup forms (#91): a score is never negative."""
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    cup_id = start_inprogress_cup(client, ("1", "2"))
+    response = create_score(client, cup_id=cup_id, player_id=1, score=-5)
+    assert b"negative" in response.data
+    conn = get_connection()
+    n = conn.execute("SELECT COUNT(*) AS n FROM scores").fetchone()["n"]
+    conn.close()
+    assert n == 0
+
+
+def test_create_score_accepts_zero(client):
+    create_player(client, "Alice")
+    cup_id = start_inprogress_cup(client, ("1",))
+    create_score(client, cup_id=cup_id, player_id=1, score=0)
+    conn = get_connection()
+    row = conn.execute("SELECT score FROM scores").fetchone()
+    conn.close()
+    assert row["score"] == 0

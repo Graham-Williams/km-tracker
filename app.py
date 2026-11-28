@@ -2042,6 +2042,9 @@ def create_score():
     except ValueError:
         flash("Cup, player, and score must be valid whole numbers.")
         return redirect(url_for("scores"))
+    if score < 0:
+        flash(NEGATIVE_SCORE_MSG)
+        return redirect(url_for("scores"))
 
     conn = get_connection()
     try:
