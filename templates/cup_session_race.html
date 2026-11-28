@@ -710,6 +710,12 @@
                         currentMap = data.map;
                         currentIndex = data.index;
                         landOnIndex(data.index);
+                    }).catch(function () {
+                        // A non-JSON response (a 500 HTML page) or a dropped
+                        // connection rejects r.json(). Without this Spin would
+                        // stay disabled for good.
+                        spinBtn.disabled = false;
+                        alert("Spin failed. Check the connection and try again.");
                     });
             });
         }
@@ -736,8 +742,34 @@
         var completeBtn = document.getElementById("complete-btn");
         var actionBtn = nextRaceBtn || completeBtn;
 
+        // Next Race ignores taps for a moment after it appears. In instant
+        // mode a course lands as soon as /spin answers and Next Race takes
+        // Spin's place under the finger, so the second tap of a double tap
+        // on Spin would otherwise record the race.
+        var LANDED_GRACE_MS = 600;
+        var landedAt = 0;
+        var graceTimer = null;
+        // A voto, half veto or next-race request is waiting on the server:
+        // Next Race stays locked until it answers.
+        var requestInFlight = false;
+
+        function nextRaceReady() {
+            return !!currentMap && !isSpinning && !requestInFlight &&
+                Date.now() - landedAt >= LANDED_GRACE_MS;
+        }
+
+        // Enables Next Race when it is safe to, or as soon as the landing
+        // grace period runs out. Never enables it mid-request or unlanded.
         function enableNextRace() {
-            if (actionBtn) actionBtn.disabled = false;
+            if (!actionBtn) return;
+            var wait = landedAt + LANDED_GRACE_MS - Date.now();
+            if (wait > 0) {
+                actionBtn.disabled = true;
+                clearTimeout(graceTimer);
+                graceTimer = setTimeout(enableNextRace, wait);
+                return;
+            }
+            actionBtn.disabled = !nextRaceReady();
         }
 
         function disableNextRace() {
@@ -758,6 +790,7 @@
         }
 
         function showLandedState() {
+            landedAt = Date.now();
             if (landedLine) {
                 document.getElementById("race-landed-name").textContent = currentLabel();
                 landedLine.hidden = false;
@@ -820,13 +853,21 @@
                 closeModal("half-veto-modal");
                 var playerId = li.dataset.playerId;
                 var body = playerId ? { player_id: parseInt(playerId, 10) } : {};
+                // Next Race is locked until the server answers.
+                requestInFlight = true;
+                disableNextRace();
                 fetch("/cup-session/" + CUP_ID + "/half-veto", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body),
                 }).then(function(r) { return r.json(); })
                   .then(function(data) {
-                    if (data.error) { alert(data.error); return; }
+                    requestInFlight = false;
+                    if (data.error) { alert(data.error); enableNextRace(); return; }
+                    // A failed flip leaves the course standing; a successful
+                    // one skips it, so Next Race stays locked until OK resets
+                    // the page for a respin.
+                    if (!data.success) enableNextRace();
                     // Update remaining count in dashboard
                     if (playerId) {
                         var countEl = document.querySelector('.hv-count[data-player-id="' + playerId + '"]');
@@ -896,6 +937,10 @@
                         closeModal("coin-modal");
                         if (data.success) resetForRespin();
                     };
+                }).catch(function () {
+                    requestInFlight = false;
+                    enableNextRace();
+                    alert("Half veto failed. Check the connection and try again.");
                 });
             });
         });
@@ -915,12 +960,20 @@
         if (votoConfirmBtn) {
             votoConfirmBtn.addEventListener("click", function() {
                 closeModal("voto-modal");
+                // Next Race is locked until the server answers.
+                requestInFlight = true;
+                disableNextRace();
                 fetch("/cup-session/" + CUP_ID + "/voto", { method: "POST" })
                     .then(function(r) { return r.json(); })
                     .then(function(data) {
-                        if (data.error) { alert(data.error); return; }
+                        requestInFlight = false;
+                        if (data.error) { alert(data.error); enableNextRace(); return; }
                         document.getElementById("voto-remaining").textContent = data.remaining;
                         resetForRespin();
+                    }).catch(function () {
+                        requestInFlight = false;
+                        enableNextRace();
+                        alert("Voto failed. Check the connection and try again.");
                     });
             });
         }
@@ -955,6 +1008,7 @@
             // disabled from the POST that navigated away. Every show starts
             // fresh.
             window.addEventListener("pageshow", function() {
+                requestInFlight = false;
                 if (!currentMap || isSpinning) return;
                 enableVetoControls();
                 enableNextRace();
@@ -963,7 +1017,8 @@
                 // One POST per tap (#97): a double tap used to fire two and
                 // could record the same course twice. Half Veto locks too, so
                 // nothing else fires while the page is about to move on.
-                if (actionBtn.disabled || !currentMap) return;
+                if (actionBtn.disabled || !nextRaceReady()) return;
+                requestInFlight = true;
                 disableNextRace();
                 disableVetoControls();
                 fetch("/cup-session/" + CUP_ID + "/next-race", {
@@ -980,6 +1035,7 @@
                         // correctly rejects the off-half course, and without a
                         // reload the page would sit here failing forever.
                         // Reloading re-renders the correct console's wheel.
+                        requestInFlight = false;
                         enableVetoControls();
                         enableNextRace();
                         alert(data.error);
@@ -1000,6 +1056,7 @@
                     // dead-end the error-response reload above removes, via a
                     // different failure path. Reload so the page re-syncs with
                     // whatever the server actually recorded.
+                    requestInFlight = false;
                     enableVetoControls();
                     enableNextRace();
                     window.location.reload();
