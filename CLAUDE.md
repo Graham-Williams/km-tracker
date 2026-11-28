@@ -510,7 +510,8 @@ must not regress:
   `/scores/<id>/delete` apply the same guard (`cup_accepts_score_writes`, plus
   the `_CUP_IN_PROGRESS_SQL` EXISTS inside the UPDATE/DELETE itself) and flash
   "Scores can only be modified on a cup that is currently in progress." A
-  finished cup's scores change only through `/cups/<id>/edit`.
+  finished cup's scores change only through `/cups/<id>/edit`. `/scores`
+  renders Edit/Delete only on rows whose cup is live (`editable` in its SELECT).
 - **Cup edit on a live cup (#120):** `POST /cups/<id>/edit` refuses an
   `in_progress` cup (flash + redirect to its session page, nothing written).
   A live cup's scores are written once, by the completion form.

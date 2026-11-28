@@ -106,11 +106,12 @@ def test_delete_standalone_score(page, base_url):
     assert page.locator(".score-item").count() == count_before - 1
 
 
-def test_editing_a_completed_cups_score_is_refused(page, base_url):
+def test_a_completed_cups_scores_have_no_actions(page, base_url):
+    """The server refuses edits to a finished cup's scores (#63), so the page
+    doesn't offer them."""
     _setup_cup_with_player(page, base_url)
     page.goto(f"{base_url}/scores")
-    page.locator(".score-item", has_text="Alice").locator("text=Edit").click()
-    page.fill('input[name="score"]', "200")
-    page.click('button[type="submit"]')
-    assert page.locator("text=currently in progress").is_visible()
-    assert page.locator(".score-item", has_text="Alice").locator("text=200").count() == 0
+    alice = page.locator(".score-item", has_text="Alice")
+    assert alice.is_visible()
+    assert alice.locator("text=Edit").count() == 0
+    assert alice.locator("button.delete").count() == 0

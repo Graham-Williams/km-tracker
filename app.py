@@ -2012,7 +2012,9 @@ def new_cup():
 def scores():
     conn = get_connection()
     rows = conn.execute(
-        "SELECT s.id, s.score, s.line_score, s.won_tiebreaker, p.name AS player_name, c.date AS cup_date "
+        "SELECT s.id, s.score, s.line_score, s.won_tiebreaker, p.name AS player_name, c.date AS cup_date, "
+        # Edit/Delete render only where update_score/delete_score accept them (#63).
+        "(c.status = 'in_progress' AND c.deleted_at IS NULL) AS editable "
         "FROM scores s "
         "JOIN players p ON s.player_id = p.id "
         "JOIN cups c ON s.cup_id = c.id "
