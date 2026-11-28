@@ -300,3 +300,14 @@ def test_create_score_accepts_zero(client):
     row = conn.execute("SELECT score FROM scores").fetchone()
     conn.close()
     assert row["score"] == 0
+
+
+def test_update_score_rejects_a_negative_score(client):
+    """Same rule as POST /scores (#91), on the edit door."""
+    setup_cup_with_players(client)  # live cup, Alice's score is id 1 (50)
+    response = client.post("/scores/1/edit", data={"score": "-5"}, follow_redirects=True)
+    assert b"negative" in response.data
+    conn = get_connection()
+    row = conn.execute("SELECT score FROM scores WHERE id = 1").fetchone()
+    conn.close()
+    assert row["score"] == 50

@@ -537,8 +537,8 @@ must not regress:
   (`NEGATIVE_SCORE_MSG`) on a value below 0, so `POST /cups`, `/cups/<id>/edit`
   and the completion form flash + redirect and write nothing. There is
   deliberately no upper bound (it depends on races played; a product decision
-  still open). Standalone `POST /scores` rejects a negative score the same way;
-  `/scores/<id>/edit` does not check it.
+  still open). Standalone `POST /scores` and `/scores/<id>/edit` reject a
+  negative score the same way.
 - **No repeat courses, per console (#97):** `cup_session_next_race` rejects
   (400 JSON) a course already in `played_maps_for_edition` for this race's
   console, the same filter the wheel uses in `cup_session_spin`, so the write

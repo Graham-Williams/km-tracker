@@ -2157,6 +2157,10 @@ def update_score(score_id):
         conn.close()
         flash("Score must be a valid whole number.")
         return redirect(url_for("edit_score", score_id=score_id))
+    if score_int < 0:
+        conn.close()
+        flash(NEGATIVE_SCORE_MSG)
+        return redirect(url_for("edit_score", score_id=score_id))
 
     try:
         # Same cup-state guard as create_score (issues #40, #63): placements and
