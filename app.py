@@ -911,7 +911,7 @@ def default_roster_players(conn):
 def get_in_progress_cup():
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id FROM cups WHERE status = 'in_progress' LIMIT 1"
+        "SELECT id FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL LIMIT 1"
     ).fetchone()
     conn.close()
     return cup
@@ -1392,12 +1392,24 @@ def update_cup(cup_id):
 def delete_cup(cup_id):
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_connection()
-    conn.execute(
-        "UPDATE cups SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-        (now_utc, cup_id),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        # Never soft-delete a live cup (#71): it would vanish from /cups while
+        # still holding the app-wide in-progress slot, and completing it later
+        # would shift players.line from a cup nobody can see. The status test
+        # sits in the UPDATE itself so a cup started meanwhile can't slip past.
+        cursor = conn.execute(
+            "UPDATE cups SET deleted_at = ? "
+            "WHERE id = ? AND deleted_at IS NULL AND status != 'in_progress'",
+            (now_utc, cup_id),
+        )
+        if cursor.rowcount == 0 and conn.execute(
+            "SELECT 1 FROM cups WHERE id = ? AND deleted_at IS NULL AND status = 'in_progress'",
+            (cup_id,),
+        ).fetchone():
+            flash("A cup in progress can't be deleted. Cancel it from the cup session instead.")
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("cups"))
 
 
@@ -2372,14 +2384,15 @@ def cup_session_create():
         cursor = conn.execute(
             "INSERT INTO cups (date, status, game_edition, first_edition) "
             "SELECT ?, 'in_progress', ?, ? "
-            "WHERE NOT EXISTS (SELECT 1 FROM cups WHERE status = 'in_progress')",
+            "WHERE NOT EXISTS (SELECT 1 FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL)",
             (date_utc, edition, first_edition),
         )
         if cursor.rowcount == 0:
             # Lost the race: another request started a cup in the gap. Redirect
             # to the existing in-progress cup rather than creating a second one.
             existing = conn.execute(
-                "SELECT id FROM cups WHERE status = 'in_progress' ORDER BY id DESC LIMIT 1"
+                "SELECT id FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL "
+                "ORDER BY id DESC LIMIT 1"
             ).fetchone()
             conn.rollback()
             flash("A cup is already in progress.")
@@ -2406,7 +2419,7 @@ def _get_cup_session(cup_id):
     conn = get_connection()
     cup = conn.execute(
         "SELECT id, date, notes, status, voto_count, game_edition, first_edition "
-        "FROM cups WHERE id = ? AND status = 'in_progress'",
+        "FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2513,7 +2526,8 @@ def cup_session_race(cup_id):
 def cup_session_spin(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, status, game_edition, first_edition FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id, status, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2556,7 +2570,8 @@ def cup_session_half_veto(cup_id):
     conn = get_connection()
     try:
         cup = conn.execute(
-            "SELECT id FROM cups WHERE id = ? AND status = 'in_progress'", (cup_id,)
+            "SELECT id FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
+            (cup_id,),
         ).fetchone()
         if cup is None:
             return jsonify({"error": "Cup not found"}), 404
@@ -2600,7 +2615,7 @@ def cup_session_half_veto(cup_id):
 def cup_session_voto(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2630,7 +2645,8 @@ def cup_session_next_race(cup_id):
 
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, game_edition, first_edition FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2692,12 +2708,12 @@ def cup_session_next_race(cup_id):
 def cup_session_complete(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, status, voto_count, game_edition, first_edition FROM cups WHERE id = ?",
+        "SELECT id, date, notes, status, voto_count, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
-    if cup is None:
-        abort(404)
-    if cup["status"] not in ("in_progress", "completed"):
+    if cup is None or cup["status"] not in ("in_progress", "completed"):
+        conn.close()
         abort(404)
 
     players = conn.execute(
@@ -2776,7 +2792,8 @@ def cup_session_complete(cup_id):
 def cup_session_submit(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, status, game_edition, first_edition FROM cups WHERE id = ? AND status = 'in_progress'",
+        "SELECT id, status, game_edition, first_edition FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
     if cup is None:
@@ -2928,12 +2945,14 @@ def cup_session_submit(cup_id):
         # can never be shifted twice and line_changes can't be duplicated.
         if date_utc:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, date = ?, status = 'completed' WHERE id = ? AND status = 'in_progress'",
+                "UPDATE cups SET notes = ?, date = ?, status = 'completed' "
+                "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
                 (notes, date_utc, cup_id),
             )
         else:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, status = 'completed' WHERE id = ? AND status = 'in_progress'",
+                "UPDATE cups SET notes = ?, status = 'completed' "
+                "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
                 (notes, cup_id),
             )
         if result.rowcount == 0:

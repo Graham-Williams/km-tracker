@@ -130,3 +130,100 @@ def test_edit_cup_rejects_scores_on_in_progress_cup(client):
     assert IN_PROGRESS_FLASH in resp.data
     assert _cup_state(1) == before
     assert before[1] == 0
+
+
+# --- #71: a soft-deleted in-progress cup -------------------------------------
+
+
+def _start_live_cup(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
+    return 1
+
+
+def _soft_delete_directly(cup_id):
+    """The state the old delete route left behind: deleted but still live.
+    (The date moves back so a cup started in the same second doesn't collide
+    on cups.date UNIQUE.)"""
+    conn = get_connection()
+    conn.execute(
+        "UPDATE cups SET deleted_at = '2026-03-15 20:00:00', date = '2026-03-15 19:00:00' "
+        "WHERE id = ?",
+        (cup_id,),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_delete_in_progress_cup_is_refused(client):
+    cup_id = _start_live_cup(client)
+
+    resp = client.post(f"/cups/{cup_id}/delete", follow_redirects=True)
+
+    assert resp.status_code == 200
+    assert IN_PROGRESS_FLASH in resp.data
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT status, deleted_at FROM cups WHERE id = ?", (cup_id,)
+    ).fetchone()
+    conn.close()
+    assert row["status"] == "in_progress"
+    assert row["deleted_at"] is None
+
+
+def test_soft_deleted_in_progress_cup_cannot_be_played(client):
+    cup_id = _start_live_cup(client)
+    _soft_delete_directly(cup_id)
+
+    assert client.get(f"/cup-session/{cup_id}").status_code == 404
+    assert client.post(f"/cup-session/{cup_id}/spin").status_code == 404
+    assert client.post(f"/cup-session/{cup_id}/voto").status_code == 404
+    assert (
+        client.post(f"/cup-session/{cup_id}/half-veto", json={"player_id": 1}).status_code
+        == 404
+    )
+    assert (
+        client.post(f"/cup-session/{cup_id}/next-race", json={"map": "Coconut Mall"}).status_code
+        == 404
+    )
+    assert client.get(f"/cup-session/{cup_id}/complete").status_code == 404
+    resp = client.post(
+        f"/cup-session/{cup_id}/complete",
+        data={
+            "player_ids[]": ["1", "2"],
+            "scores[]": ["50", "40"],
+            "lines[]": ["0", "0"],
+        },
+    )
+    assert resp.status_code == 404
+
+    conn = get_connection()
+    races = conn.execute(
+        "SELECT COUNT(*) AS n FROM races WHERE cup_id = ?", (cup_id,)
+    ).fetchone()["n"]
+    row = conn.execute(
+        "SELECT status, voto_count FROM cups WHERE id = ?", (cup_id,)
+    ).fetchone()
+    vetoes = conn.execute(
+        "SELECT SUM(half_veto_count) AS n FROM cup_players WHERE cup_id = ?", (cup_id,)
+    ).fetchone()["n"]
+    conn.close()
+    assert races == 0
+    assert row["status"] == "in_progress"
+    assert row["voto_count"] == 0
+    assert vetoes == 0
+    assert _score_count(cup_id) == 0
+
+
+def test_soft_deleted_in_progress_cup_does_not_wedge_the_slot(client):
+    cup_id = _start_live_cup(client)
+    _soft_delete_directly(cup_id)
+
+    # The new-session page renders instead of redirecting into the hidden cup.
+    assert client.get("/cup-session/new").status_code == 200
+    resp = client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
+    assert resp.status_code == 302
+    new_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+    assert new_id != cup_id
+    assert client.get(f"/cup-session/{new_id}").status_code == 200

@@ -492,6 +492,14 @@ must not regress:
 - **Cup edit on a live cup (#120):** `POST /cups/<id>/edit` refuses an
   `in_progress` cup (flash + redirect to its session page, nothing written).
   A live cup's scores are written once, by the completion form.
+- **Soft delete vs. a live cup (#71):** `POST /cups/<id>/delete` refuses an
+  `in_progress` cup (flash; the status test is in the UPDATE). Every cup-session
+  lookup also filters `deleted_at IS NULL`: `get_in_progress_cup`,
+  `_get_cup_session`, spin/voto/half-veto/next-race, both completion routes
+  (GET and POST, including the conditional completing UPDATE) and the
+  `NOT EXISTS` slot guard in `cup_session_create`. A deleted row left
+  `in_progress` by the old route is unplayable (404) and no longer holds the
+  in-progress slot. New session lookups must keep both filters.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also
