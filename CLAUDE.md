@@ -509,6 +509,12 @@ must not regress:
   `zero_lines_if_lineless`, so a submitted `lines[]` value for a player whose
   `players.has_line` is 0 is stored as 0 (the forms only render line inputs for
   `has_line` players).
+- **No negative scores (#91):** `parse_scores_from_form` (cup totals) and
+  `parse_block_scores_from_form` (mixed-cup halves) raise `InvalidInput`
+  (`NEGATIVE_SCORE_MSG`) on a value below 0, so `POST /cups`, `/cups/<id>/edit`
+  and the completion form flash + redirect and write nothing. There is
+  deliberately no upper bound (it depends on races played; a product decision
+  still open). The standalone `/scores` routes don't apply this check.
 - **Course validation, BOTH write paths (#41):** the submitted `map` must be in
   `courses_for(cup.game_edition)`. (1) `cup_session_next_race` → 400, no race
   recorded on a bad name. (2) `cup_session_submit` (completion form) also

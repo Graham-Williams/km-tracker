@@ -1492,6 +1492,11 @@ def checked_line_score(score, line):
 # can't force us to iterate/parse an enormous number of rows.
 MAX_SCORE_ROWS = 50
 
+# A cup total (or a mixed cup's per-console half) is points earned, never
+# negative (#91). Only the lower bound is enforced: the upper bound depends on
+# how many races were played and is left to the people entering scores.
+NEGATIVE_SCORE_MSG = "Scores can't be negative."
+
 
 def parse_scores_from_form(form):
     """Extract score data from form submission.
@@ -1539,6 +1544,8 @@ def parse_scores_from_form(form):
             score = parse_int_field(raw)
         except ValueError:
             raise InvalidInput("Player IDs and scores must be valid whole numbers.")
+        if score < 0:
+            raise InvalidInput(NEGATIVE_SCORE_MSG)
         # Validate the SUM (score + line) up front; it's what gets bound to the
         # line_score column and can overflow even when both operands are in range.
         checked_line_score(score, line_val)
@@ -1647,6 +1654,8 @@ def parse_block_scores_from_form(form, scores_data):
             block2 = parse_int_field(b2_raw)
         except ValueError:
             raise InvalidInput("Player IDs and scores must be valid whole numbers.")
+        if block1 < 0 or block2 < 0:
+            raise InvalidInput(NEGATIVE_SCORE_MSG)
         total = block1 + block2
         if not (SQLITE_MIN_INT <= total <= SQLITE_MAX_INT):
             raise InvalidInput("Block scores add up out of range.")

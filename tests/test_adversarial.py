@@ -288,3 +288,89 @@ def test_session_completion_ignores_a_line_for_a_lineless_player(client):
     rows = _scores_by_player(1)
     assert rows[1] == (10, 0, 10)
     assert rows[2] == (20, 5, 25)
+
+
+# --- #91: negative totals and block scores ------------------------------------
+
+NEGATIVE_FLASH = b"negative"
+
+
+def _cup_count():
+    conn = get_connection()
+    n = conn.execute("SELECT COUNT(*) AS n FROM cups").fetchone()["n"]
+    conn.close()
+    return n
+
+
+def test_create_cup_rejects_a_negative_total(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+
+    resp = client.post(
+        "/cups", data=_cup_form(["0", "0"], scores=("-50", "20")), follow_redirects=True
+    )
+
+    assert NEGATIVE_FLASH in resp.data
+    assert _cup_count() == 0
+
+
+def test_edit_cup_rejects_a_negative_total(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    client.post("/cups", data=_cup_form(["0", "0"]))
+
+    resp = client.post(
+        "/cups/1/edit", data=_cup_form(["0", "0"], scores=("-1", "20")), follow_redirects=True
+    )
+
+    assert NEGATIVE_FLASH in resp.data
+    assert {pid: row[0] for pid, row in _scores_by_player(1).items()} == {1: 10, 2: 20}
+
+
+def test_session_completion_rejects_a_negative_total(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
+
+    resp = client.post(
+        "/cup-session/1/complete",
+        data=_cup_form(["0", "0"], scores=("-5", "20")),
+        follow_redirects=True,
+    )
+
+    assert NEGATIVE_FLASH in resp.data
+    assert _cup_state(1)[0][2] == "in_progress"
+    assert _score_count(1) == 0
+
+
+def test_mixed_completion_rejects_a_negative_block_score(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+    client.post(
+        "/cup-session/new", data={"player_ids[]": ["1", "2"], "game_edition": "mixed"}
+    )
+
+    resp = client.post(
+        "/cup-session/1/complete",
+        data={
+            "player_ids[]": ["1", "2"],
+            "scores[]": ["", ""],
+            "lines[]": ["0", "0"],
+            "block1_scores[]": ["-10", "30"],
+            "block2_scores[]": ["70", "40"],
+        },
+        follow_redirects=True,
+    )
+
+    assert NEGATIVE_FLASH in resp.data
+    assert _cup_state(1)[0][2] == "in_progress"
+    assert _score_count(1) == 0
+
+
+def test_zero_is_still_a_valid_score(client):
+    create_player(client, "Alice")
+    create_player(client, "Bob")
+
+    client.post("/cups", data=_cup_form(["0", "0"], scores=("0", "20")))
+
+    assert _scores_by_player(1)[1][0] == 0
