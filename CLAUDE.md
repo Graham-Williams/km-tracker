@@ -470,6 +470,12 @@ is generated in-process and the JWKS fetch is monkeypatched):
     required"}` for a wrong content type, malformed JSON, a non-object body
     (`"x"`, `5`, `true`, `[1]`, `null`) and a deeply nested body that makes the
     stdlib parser raise `RecursionError`. New JSON endpoints should use it.
+  - **Line bounds + the overflow handler (#89):** a line is bounded to
+    ±`MAX_LINE` (999) on `POST /players/<id>/edit` and in `lines[]`
+    (`parse_scores_from_form` raises `InvalidInput(LINE_RANGE_MSG)`; a
+    non-numeric `lines[]` value is still leniently read as 0), so the ±3 line
+    adjustment can't overflow. `handle_overflow` RETURNS a 404 response:
+    `abort()` inside an errorhandler isn't re-dispatched and became a 500.
 - `tests/test_session_flow_abuse.py` — out-of-order/double-submit session
   flows: double score submit (no duplicate scores / double line adjustments),
   acting on completed/cancelled cups, veto/race counters never exceed limits,

@@ -451,22 +451,91 @@ def test_cup_score_plus_line_sum_overflow_rejected(client):
     assert _count("scores") == 0
 
 
+def _set_line_directly(player_id, line):
+    """A line the edit form can no longer store (#89), as legacy data might hold."""
+    conn = get_connection()
+    conn.execute("UPDATE players SET has_line = 1, line = ? WHERE id = ?", (line, player_id))
+    conn.commit()
+    conn.close()
+
+
 def test_create_score_line_sum_overflow_rejected(client):
     # F2: same overflow via POST /scores, where the line comes from the player
     # record. Bob carries a max-range line; a tiny score pushes the sum over.
-    _make_completed_cup(client)  # Alice(1), Bob(2); cup 1 holds player 1's score
-    client.post(
-        "/players/2/edit",
-        data={"name": "Bob", "has_line": "on", "line": str(2**63 - 1)},
-        follow_redirects=True,
-    )
+    cup_id = _start_session(client)  # Alice(1), Bob(2), live Wii cup
+    _set_line_directly(2, 2**63 - 1)
     response = client.post(
         "/scores",
-        data={"cup_id": "1", "player_id": "2", "score": "1"},
+        data={"cup_id": str(cup_id), "player_id": "2", "score": "1"},
         follow_redirects=True,
     )
     assert response.status_code < 500
+    assert b"out of range" in response.data
     assert _count("scores", "player_id = 2") == 0
+
+
+# =============================================================================
+# Line bounds and the OverflowError handler (#89)
+# =============================================================================
+
+
+@pytest.mark.parametrize("line", ["1000", "-1000", str(2**63 - 1)])
+def test_update_player_line_out_of_range_is_rejected(client, line):
+    create_player(client, "Alice")
+    response = client.post(
+        "/players/1/edit",
+        data={"name": "Alice", "has_line": "on", "line": line},
+        follow_redirects=True,
+    )
+    assert b"between -999 and 999" in response.data
+    assert _count("players", "line != 0") == 0
+
+
+@pytest.mark.parametrize("line", ["999", "-999"])
+def test_update_player_line_at_the_bound_is_accepted(client, line):
+    create_player(client, "Alice")
+    client.post("/players/1/edit", data={"name": "Alice", "has_line": "on", "line": line})
+    assert _count("players", "line = ?", (int(line),)) == 1
+
+
+def test_cup_lines_out_of_range_are_rejected(client):
+    create_player(client, "Alice", has_line=True)
+    response = client.post(
+        "/cups",
+        data={
+            "date": "2026-03-15T20:00",
+            "player_ids[]": ["1"],
+            "scores[]": ["50"],
+            "lines[]": ["1000"],
+        },
+        follow_redirects=True,
+    )
+    assert b"between -999 and 999" in response.data
+    assert _count("cups") == 0
+
+
+def test_overflow_error_handler_returns_404_not_500(client):
+    """A line already at the SQLite limit (legacy data) overflows when the
+    3-player Wii adjustment adds +3. The handler must answer 404 (it used to
+    call abort() inside itself, which Flask turns into a 500) and nothing from
+    the completion is kept."""
+    for name in ("Alice", "Bob", "Carol"):
+        create_player(client, name, has_line=True)
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2", "3"]})
+    _set_line_directly(3, 2**63 - 1)
+
+    response = client.post(
+        "/cup-session/1/complete",
+        data={
+            "player_ids[]": ["1", "2", "3"],
+            "scores[]": ["60", "50", "40"],
+            "lines[]": ["0", "0", "0"],
+        },
+    )
+
+    assert response.status_code == 404
+    assert _count("cups", "status = 'in_progress'") == 1
+    assert _count("scores") == 0
 
 
 def test_update_player_empty_name_does_not_wedge_connection(client):

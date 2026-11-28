@@ -20,7 +20,7 @@ from collections import Counter
 import jwt
 from jwt.algorithms import RSAAlgorithm
 from dotenv import load_dotenv
-from werkzeug.exceptions import BadRequest
+from werkzeug.exceptions import BadRequest, NotFound
 from flask import (
     Flask,
     Response,
@@ -820,7 +820,9 @@ def handle_overflow(error):
     # Belt-and-suspenders for issue #46: an oversized integer that slips past
     # the bounded path converter (e.g. an int form field bound into a query)
     # raises OverflowError. Treat it as a not-found/bad-request rather than 500.
-    abort(404)
+    # RETURN the 404 (#89): abort() raised inside an errorhandler isn't
+    # re-dispatched by Flask, so it became a 500.
+    return NotFound().get_response()
 
 
 def resolve_db_path(staging, env):
@@ -1022,6 +1024,10 @@ def update_player(player_id):
     except ValueError:
         conn.close()
         flash("Line must be a number.")
+        return redirect(url_for("edit_player", player_id=player_id))
+    if not (-MAX_LINE <= line <= MAX_LINE):
+        conn.close()
+        flash(LINE_RANGE_MSG)
         return redirect(url_for("edit_player", player_id=player_id))
     if not has_line:
         line = 0
@@ -1492,6 +1498,12 @@ def checked_line_score(score, line):
 # can't force us to iterate/parse an enormous number of rows.
 MAX_SCORE_ROWS = 50
 
+# A player's line is a small handicap (it moves by 3 per 3-player cup). Bound
+# it on every write so the +3/-3 adjustment can never overflow SQLite's
+# INTEGER and an absurd value can't be stored (#89).
+MAX_LINE = 999
+LINE_RANGE_MSG = f"Lines must be between -{MAX_LINE} and {MAX_LINE}."
+
 # A cup total (or a mixed cup's per-console half) is points earned, never
 # negative (#91). Only the lower bound is enforced: the upper bound depends on
 # how many races were played and is left to the people entering scores.
@@ -1534,11 +1546,14 @@ def parse_scores_from_form(form):
             continue
         line_val = 0
         if i < len(lines) and lines[i].strip() != "":
-            # Lenient: an unparseable / out-of-range line is treated as no line.
+            # Lenient: an unparseable line is treated as no line. A number
+            # outside ±MAX_LINE is rejected (#89).
             try:
-                line_val = parse_int_field(lines[i].strip())
+                line_val = int(lines[i].strip())
             except ValueError:
                 line_val = 0
+            if not (-MAX_LINE <= line_val <= MAX_LINE):
+                raise InvalidInput(LINE_RANGE_MSG)
         try:
             player_id = parse_int_field(pid)
             score = parse_int_field(raw)
