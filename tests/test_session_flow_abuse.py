@@ -6,6 +6,7 @@ data invariants must hold: no duplicate scores, no double line adjustments,
 race/veto counters never exceed their limits, statuses never regress.
 """
 
+import re
 from db import get_connection
 from helpers import create_player
 
@@ -386,7 +387,7 @@ def test_cancelling_a_cup_leaves_no_scores(client):
         "/cup-session/new",
         data={"player_ids[]": ["1", "2"], "game_edition": "wii"},
     )
-    cup_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+    cup_id = int(re.search(r"/cup-session/(\d+)", resp.headers["Location"]).group(1))
 
     client.post("/scores", data={"cup_id": cup_id, "player_id": "1", "score": "8"})
     conn = get_connection()

@@ -1,11 +1,12 @@
-"""Cup bets: optional free text entered when a cup starts, kept apart from notes.
+"""Cup bets: optional free text kept apart from notes.
 
-Every door that writes cups.notes writes cups.bets the same way (stripped, blank
-means NULL), and every guard that writes nothing on a rejected request writes no
-bets either.
+A live cup's bets are entered on their own "Any bets?" step, which Start Cup
+redirects to before the first race, and which the race page links back to.
+Every door that writes cups.bets stores it like notes (stripped, blank means
+NULL), and every guard that writes nothing on a rejected request writes no bets
+either.
 """
 
-import app as app_module
 from db import get_connection
 from helpers import create_player
 
@@ -18,11 +19,20 @@ def _players(client, names=("Alice", "Bob")):
         create_player(client, name)
 
 
-def _start(client, bets=None, player_ids=("1", "2"), follow=False):
-    data = {"player_ids[]": list(player_ids)}
+def _save_bets(client, bets, cup_id=1, follow=False):
+    return client.post(
+        f"/cup-session/{cup_id}/bets", data={"bets": bets}, follow_redirects=follow
+    )
+
+
+def _start(client, bets=None, player_ids=("1", "2")):
+    """Start Cup, then (when `bets` is given) save them on the bets step."""
+    response = client.post(
+        "/cup-session/new", data={"player_ids[]": list(player_ids)}
+    )
     if bets is not None:
-        data["bets"] = bets
-    return client.post("/cup-session/new", data=data, follow_redirects=follow)
+        _save_bets(client, bets)
+    return response
 
 
 def _cup(cup_id=1):
@@ -41,24 +51,38 @@ def _cup_count():
     return n
 
 
+def _set_cup(cup_id=1, **cols):
+    conn = get_connection()
+    for col, value in cols.items():
+        conn.execute(f"UPDATE cups SET {col} = ? WHERE id = ?", (value, cup_id))
+    conn.commit()
+    conn.close()
+
+
 # =============================================================================
-# Starting a cup session (POST /cup-session/new)
+# Start Cup (POST /cup-session/new) leads to the bets step
 # =============================================================================
 
 
-def test_new_session_page_offers_a_bets_box(client):
+def test_setup_page_has_no_bets_field(client):
     _players(client)
     body = client.get("/cup-session/new").get_data(as_text=True)
-    assert 'name="bets"' in body and 'id="cup-bets"' in body
+    assert 'name="bets"' not in body
 
 
-def test_start_with_bets_stores_them_stripped(client):
+def test_start_redirects_to_the_bets_page(client):
     _players(client)
-    _start(client, bets="  Alice beats Bob by 10\nLoser buys pizza  ")
-    cup = _cup()
-    assert cup["status"] == "in_progress"
-    assert cup["bets"] == "Alice beats Bob by 10\nLoser buys pizza"
-    assert cup["notes"] is None  # bets never leak into notes
+    response = _start(client)
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/cup-session/1/bets")
+    assert _cup()["status"] == "in_progress"
+
+
+def test_start_ignores_a_posted_bets_field(client):
+    """Bets are no longer part of setup; a stale setup form's field is dropped."""
+    _players(client)
+    client.post("/cup-session/new", data={"player_ids[]": ["1", "2"], "bets": "Old form"})
+    assert _cup()["bets"] is None
 
 
 def test_start_without_bets_stores_null(client):
@@ -67,44 +91,118 @@ def test_start_without_bets_stores_null(client):
     assert _cup()["bets"] is None
 
 
-def test_start_with_blank_bets_stores_null(client):
+# =============================================================================
+# The bets step (GET + POST /cup-session/<id>/bets)
+# =============================================================================
+
+
+def test_bets_page_has_the_form_and_both_actions(client):
     _players(client)
-    _start(client, bets=" \n\t ")
+    _start(client)
+    response = client.get("/cup-session/1/bets")
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "Any bets?" in body
+    assert 'action="/cup-session/1/bets"' in body
+    assert 'name="bets"' in body
+    assert "Save bets" in body
+    assert 'id="skip-bets-link"' in body and 'href="/cup-session/1"' in body
+
+
+def test_bets_page_prefills_the_current_bets(client):
+    _players(client)
+    _start(client, bets="Alice beats Bob")
+    body = client.get("/cup-session/1/bets").get_data(as_text=True)
+    assert ">Alice beats Bob</textarea>" in body
+
+
+def test_bets_page_escapes_bets(client):
+    _players(client)
+    _start(client, bets=XSS)
+    data = client.get("/cup-session/1/bets").data
+    assert XSS.encode() not in data
+    assert XSS_ESCAPED in data
+
+
+def test_saving_bets_stores_them_stripped_and_goes_to_the_race(client):
+    _players(client)
+    _start(client)
+    response = _save_bets(client, "  Alice beats Bob by 10\nLoser buys pizza  ")
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/cup-session/1")
+    cup = _cup()
+    assert cup["status"] == "in_progress"
+    assert cup["bets"] == "Alice beats Bob by 10\nLoser buys pizza"
+    assert cup["notes"] is None  # bets never leak into notes
+
+
+def test_saving_blank_bets_clears_them(client):
+    _players(client)
+    _start(client, bets="Alice beats Bob")
+    _save_bets(client, " \n\t ")
     assert _cup()["bets"] is None
 
 
-def test_start_rejected_for_no_players_creates_nothing(client):
-    _players(client)
-    response = _start(client, bets="Alice wins", player_ids=(), follow=True)
-    assert b"Select at least one player" in response.data
-    assert _cup_count() == 0
-
-
-def test_start_rejected_for_a_bad_player_id_creates_nothing(client):
-    _players(client)
-    response = _start(client, bets="Alice wins", player_ids=("1", "x"), follow=True)
-    assert b"Invalid player selection" in response.data
-    assert _cup_count() == 0
-
-
-def test_second_start_does_not_touch_the_live_cups_bets(client):
+def test_saving_again_overwrites_the_bets(client):
     _players(client)
     _start(client, bets="First bets")
-    _start(client, bets="Second bets")
-    assert _cup_count() == 1
-    assert _cup()["bets"] == "First bets"
+    _save_bets(client, "Second bets")
+    assert _cup()["bets"] == "Second bets"
 
 
-def test_start_that_loses_the_race_creates_nothing(client, monkeypatch):
-    """Both requests pass the friendly in-progress check; the conditional
-    INSERT lets only one create a cup, and the loser's bets go nowhere."""
+def test_skipping_leaves_bets_null(client):
+    """Skip is a plain link to the race page; following it writes nothing."""
     _players(client)
-    _start(client, bets="Winner's bets")
-    monkeypatch.setattr(app_module, "get_in_progress_cup", lambda: None)
-    response = _start(client, bets="Loser's bets", follow=True)
-    assert b"A cup is already in progress" in response.data
-    assert _cup_count() == 1
-    assert _cup()["bets"] == "Winner's bets"
+    _start(client)
+    assert client.get("/cup-session/1").status_code == 200
+    assert _cup()["bets"] is None
+
+
+def test_bets_page_404s_for_a_cup_that_is_not_live(client):
+    _players(client)
+    _start(client)
+    assert client.get("/cup-session/99/bets").status_code == 404
+    for status, deleted_at in (("completed", None), ("cancelled", None),
+                               ("in_progress", "2026-01-01 00:00:00")):
+        _set_cup(status=status, deleted_at=deleted_at)
+        assert client.get("/cup-session/1/bets").status_code == 404
+
+
+def test_saving_bets_on_a_completed_cup_writes_nothing(client):
+    _players(client)
+    _start(client, bets="Final bets")
+    _set_cup(status="completed")
+    response = _save_bets(client, "Sneaky edit", follow=True)
+    assert b"while a cup is in progress" in response.data
+    assert _cup()["bets"] == "Final bets"
+
+
+def test_saving_bets_on_a_deleted_cup_writes_nothing(client):
+    _players(client)
+    _start(client, bets="Original bets")
+    _set_cup(deleted_at="2026-01-01 00:00:00")
+    response = _save_bets(client, "Sneaky edit", follow=True)
+    assert b"while a cup is in progress" in response.data
+    assert _cup()["bets"] == "Original bets"
+
+
+def test_saving_bets_on_a_nonexistent_cup_writes_nothing(client):
+    _players(client)
+    response = _save_bets(client, "Bets", cup_id=42, follow=True)
+    assert b"while a cup is in progress" in response.data
+    assert _cup_count() == 0
+
+
+def test_cross_origin_bets_post_is_blocked(client):
+    """The global CSRF check covers this POST like every other."""
+    _players(client)
+    _start(client, bets="Original bets")
+    response = client.post(
+        "/cup-session/1/bets", data={"bets": "Forged"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+    assert _cup()["bets"] == "Original bets"
 
 
 # =============================================================================
@@ -112,12 +210,13 @@ def test_start_that_loses_the_race_creates_nothing(client, monkeypatch):
 # =============================================================================
 
 
-def test_race_page_shows_bets(client):
+def test_race_page_shows_bets_with_an_edit_link(client):
     _players(client)
     _start(client, bets="Alice beats Bob\nLoser buys pizza")
     body = client.get("/cup-session/1").get_data(as_text=True)
-    assert 'id="cup-bets"' in body
-    assert "Alice beats Bob\nLoser buys pizza" in body
+    card = body.split('id="cup-bets"', 1)[1].split("</div>\n    </div>", 1)[0]
+    assert "Alice beats Bob\nLoser buys pizza" in card
+    assert 'href="/cup-session/1/bets"' in card and ">Edit</a>" in card
 
 
 def test_race_page_hides_the_bets_block_without_bets(client):
@@ -125,6 +224,7 @@ def test_race_page_hides_the_bets_block_without_bets(client):
     _start(client)
     body = client.get("/cup-session/1").get_data(as_text=True)
     assert 'id="cup-bets"' not in body
+    assert 'href="/cup-session/1/bets"' not in body
 
 
 def test_race_page_escapes_bets(client):
@@ -133,7 +233,6 @@ def test_race_page_escapes_bets(client):
     data = client.get("/cup-session/1").data
     assert XSS.encode() not in data
     assert XSS_ESCAPED in data
-
 
 # =============================================================================
 # Completion (GET + POST /cup-session/<id>/complete)

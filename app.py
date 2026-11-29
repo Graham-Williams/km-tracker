@@ -2542,9 +2542,6 @@ def cup_session_create():
     # NULL.
     first_edition = flip_first_console() if edition == MIXED_EDITION else None
 
-    # Free-text bets, stored like notes: stripped, and blank means none (NULL).
-    bets = request.form.get("bets", "").strip() or None
-
     # Use second precision (not :00) so two sessions started in the same minute
     # don't collide on the cups.date UNIQUE constraint (issue #32).
     date_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -2556,10 +2553,10 @@ def cup_session_create():
         # conditional INSERT only creates the cup if no in-progress cup exists,
         # so at most one wins the race; the loser sees rowcount == 0.
         cursor = conn.execute(
-            "INSERT INTO cups (date, status, game_edition, first_edition, bets) "
-            "SELECT ?, 'in_progress', ?, ?, ? "
+            "INSERT INTO cups (date, status, game_edition, first_edition) "
+            "SELECT ?, 'in_progress', ?, ? "
             "WHERE NOT EXISTS (SELECT 1 FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL)",
-            (date_utc, edition, first_edition, bets),
+            (date_utc, edition, first_edition),
         )
         if cursor.rowcount == 0:
             # Lost the race: another request started a cup in the gap. Redirect
@@ -2583,6 +2580,47 @@ def cup_session_create():
     except sqlite3.IntegrityError:
         flash("Could not create cup session.")
         return redirect(url_for("cup_session_new"))
+    finally:
+        conn.close()
+    # Bets get their own step before the first race: a reminder, not a gate.
+    # The race page never redirects here, so skipping it is just a link.
+    return redirect(url_for("cup_session_bets", cup_id=cup_id))
+
+
+@app.route("/cup-session/<int:cup_id>/bets")
+def cup_session_bets(cup_id):
+    """The "Any bets?" step between Start Cup and the wheel. Also reached from
+    the race page's Edit link to change the bets mid-cup."""
+    conn = get_connection()
+    cup = conn.execute(
+        "SELECT id, bets FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
+        (cup_id,),
+    ).fetchone()
+    conn.close()
+    if cup is None:
+        abort(404)
+    return render_template("cup_session_bets.html", cup=cup)
+
+
+@app.route("/cup-session/<int:cup_id>/bets", methods=["POST"])
+def cup_session_save_bets(cup_id):
+    """Save a live cup's bets (stripped; blank clears them to NULL). The
+    in-progress guard is in the UPDATE itself, so a completed, cancelled,
+    deleted or nonexistent cup is a friendly reject that writes nothing."""
+    bets = request.form.get("bets", "").strip() or None
+    conn = get_connection()
+    try:
+        result = conn.execute(
+            "UPDATE cups SET bets = ? "
+            "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
+            (bets, cup_id),
+        )
+        if result.rowcount == 0:
+            conn.rollback()
+            flash("Bets can only be changed here while a cup is in progress.")
+            return redirect(url_for("cups"))
+        conn.commit()
     finally:
         conn.close()
     return redirect(url_for("cup_session_race", cup_id=cup_id))

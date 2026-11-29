@@ -216,6 +216,12 @@
        long unbroken string wraps instead of widening the page. */
     .cup-bets { margin-top: var(--space-4); }
     .cup-bets .section-heading { margin: 0; }
+    .cup-bets-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+    /* A 44px-tall tap target without making the card header any taller. */
+    .cup-bets-edit {
+        display: inline-flex; align-items: center; min-height: 44px; margin: -12px 0;
+        padding: 0 var(--space-2); font-size: 0.9rem;
+    }
     .cup-bets-text {
         font-size: 0.9rem; color: var(--color-text); margin: var(--space-1) 0 0;
         white-space: pre-wrap; overflow-wrap: anywhere;
@@ -386,11 +392,14 @@
     {% endif %}
 
     {% if cup.bets %}
-    <!-- Bets entered when the cup started. Read-only here (the completion form
-         edits them). Placed after the race controls so a long entry can never
-         push the wheel or the action buttons down the page. -->
+    <!-- Bets from the "Any bets?" step. Read-only here; Edit goes back to that
+         page. Placed after the race controls so a long entry can never push the
+         wheel or the action buttons down the page. -->
     <div class="card cup-bets" id="cup-bets">
-        <div class="section-heading">Bets</div>
+        <div class="cup-bets-head">
+            <div class="section-heading">Bets</div>
+            <a href="{{ url_for('cup_session_bets', cup_id=cup.id) }}" class="cup-bets-edit" id="edit-bets-link">Edit</a>
+        </div>
         <p class="cup-bets-text">{{ cup.bets }}</p>
     </div>
     {% endif %}
