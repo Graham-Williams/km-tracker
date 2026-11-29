@@ -41,6 +41,9 @@ def _start_mixed_session(page, base_url):
     page.goto(f"{base_url}/cup-session/new")
     page.select_option('select[name="game_edition"]', "mixed")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
 
 
@@ -173,6 +176,9 @@ def test_pure_cup_has_no_mixed_chrome(page, base_url):
     page.goto(f"{base_url}/cup-session/new")
     page.select_option('select[name="game_edition"]', "wii")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
 
     assert page.locator("#console-flip-modal").count() == 0
@@ -202,6 +208,9 @@ def test_mixed_cup_block_photo_fills_only_its_own_half(page, base_url, monkeypat
     page.goto(f"{base_url}/cup-session/new")
     page.select_option('select[name="game_edition"]', "mixed")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
     cup_id = page.url.rstrip("/").split("/")[-1]
 
@@ -398,6 +407,9 @@ def test_pure_cup_photo_still_autofills(page, base_url, monkeypatch):
     page.goto(f"{base_url}/cup-session/new")
     page.select_option('select[name="game_edition"]', "wii")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
     cup_id = page.url.rstrip("/").split("/")[-1]
 
@@ -557,6 +569,9 @@ def test_a_half_filled_row_is_caught_before_the_form_is_lost(page, base_url):
     page.goto(f"{base_url}/cup-session/new")
     page.select_option('select[name="game_edition"]', "mixed")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
     cup_id = page.url.rstrip("/").split("/")[-1]
     page.goto(f"{base_url}/cup-session/{cup_id}/complete")
@@ -600,6 +615,9 @@ def test_a_blank_row_names_that_player_on_a_mixed_cup(page, base_url):
     page.goto(f"{base_url}/cup-session/new")
     page.select_option('select[name="game_edition"]', "mixed")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
     cup_id = page.url.rstrip("/").split("/")[-1]
     page.goto(f"{base_url}/cup-session/{cup_id}/complete")

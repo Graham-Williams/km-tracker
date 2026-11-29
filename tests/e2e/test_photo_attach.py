@@ -210,6 +210,9 @@ def test_failed_attach_confirm_waits_for_the_scores_on_the_completion_page(page,
     _create_player(page, base_url, "Bob")
     page.goto(f"{base_url}/cup-session/new")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
     cup_id = page.url.rstrip("/").split("/")[-1]
     _play_four_races(page, base_url, cup_id)

@@ -1,5 +1,6 @@
-"""End-to-end: bets typed when a cup starts follow it to the race page, the
-completion form and history, and the new text boxes behave on a phone."""
+"""End-to-end: Start Cup leads to the "Any bets?" step; bets saved there follow
+the cup to the race page, the completion form and history, and the bets pages
+and boxes behave on a phone."""
 
 import pytest
 
@@ -35,6 +36,16 @@ def _play_to_completion(page):
     page.locator("#cup-form").wait_for(timeout=10000)
 
 
+def _start_cup(page, base_url):
+    """Start Cup from the setup page (which has no bets box) and land on the
+    bets step."""
+    page.goto(f"{base_url}/cup-session/new")
+    assert page.locator('textarea[name="bets"]').count() == 0
+    page.click('button[type="submit"]')
+    page.wait_for_url("**/cup-session/*/bets")
+    assert page.locator("h1").inner_text() == "Any bets?"
+
+
 def test_bets_follow_the_cup_from_start_to_history(page, base_url):
     page.add_init_script(
         "try { localStorage.setItem('km-skip-anim', '1'); } catch (e) {}"
@@ -42,17 +53,31 @@ def test_bets_follow_the_cup_from_start_to_history(page, base_url):
     _create_player(page, base_url, "Alice")
     _create_player(page, base_url, "Bob")
 
-    page.goto(f"{base_url}/cup-session/new")
+    _start_cup(page, base_url)
     page.fill("#cup-bets", BETS)
-    page.click('button[type="submit"]')
+    page.click("#save-bets-btn")
     page.wait_for_url("**/cup-session/*")
+    race_url = page.url
 
-    # Race page: read-only, labelled, line breaks kept.
+    # Race page: read-only, labelled, line breaks kept, with an Edit link.
     block = page.locator("#cup-bets")
     assert block.is_visible()
     assert block.locator(".section-heading").inner_text().strip().lower() == "bets"
     assert page.locator(".cup-bets-text").inner_text() == BETS
     assert page.locator("#cup-bets textarea, #cup-bets input").count() == 0
+
+    # Edit mid-cup: back to the bets page, prefilled, and back to the race.
+    page.click("#edit-bets-link")
+    page.wait_for_url("**/cup-session/*/bets")
+    assert page.locator("#cup-bets").input_value() == BETS
+    page.fill("#cup-bets", BETS + "\nCarol joins the pizza bet")
+    page.click("#save-bets-btn")
+    page.wait_for_url(race_url)
+    assert page.locator(".cup-bets-text").inner_text() == BETS + "\nCarol joins the pizza bet"
+    page.click("#edit-bets-link")
+    page.fill("#cup-bets", BETS)
+    page.click("#save-bets-btn")
+    page.wait_for_url(race_url)
 
     _play_to_completion(page)
 
@@ -72,11 +97,14 @@ def test_bets_follow_the_cup_from_start_to_history(page, base_url):
     assert line.inner_text() == "Bets: " + BETS + "\nAlice did it"
 
 
-def test_race_page_without_bets_shows_no_bets_block(page, base_url):
+def test_skipping_the_bets_step_goes_straight_to_the_wheel(page, base_url):
     _create_player(page, base_url, "Alice")
-    page.goto(f"{base_url}/cup-session/new")
-    page.click('button[type="submit"]')
+    _start_cup(page, base_url)
+    skip = page.locator("#skip-bets-link")
+    assert skip.inner_text() == "No bets — start racing"
+    skip.click()
     page.wait_for_url("**/cup-session/*")
+    assert page.locator("#spin-btn").is_visible()
     assert page.locator("#cup-bets").count() == 0
 
 
@@ -100,13 +128,47 @@ def test_bets_boxes_on_the_forms_fit_a_phone(page, base_url, _server, width):
     players = _seed_players(db)
     cup_id, _ = _seed_completed_cup(db, players, "wii")
     page.set_viewport_size({"width": width, "height": 844})
-    for path in ("/cup-session/new", "/cups/new", f"/cups/{cup_id}/edit"):
+    for path in ("/cups/new", f"/cups/{cup_id}/edit"):
         page.goto(f"{base_url}{path}")
         page.add_style_tag(content=WIDE_FONT_CSS)
         _visible_bets_box(page)
         page.fill("#cup-bets", LONG_BETS)
         _assert_text_controls_at_least_16px(page)
         _assert_fits(page, f"{path} with long bets")
+
+
+BETS_PAGE_JS = """
+() => Array.from(document.querySelectorAll('.bets-action')).map(el => {
+    const r = el.getBoundingClientRect();
+    const form = document.getElementById('bets-form');
+    const cs = getComputedStyle(form);
+    const inner = form.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return {id: el.id, height: r.height, width: r.width, inner: inner,
+            font: parseFloat(getComputedStyle(el).fontSize),
+            clipped: el.scrollWidth > el.clientWidth};
+})
+"""
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280])
+def test_bets_page_fits_with_big_buttons(page, base_url, _server, width):
+    """Prefilled with long bets (line breaks plus a long unbroken token): no
+    sideways scroll, a 16px box, and two full-width buttons at least 64px tall."""
+    path = _session_page("wii", 0)(_server["db_path"]) + "/bets"
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(f"{base_url}{path}")
+    page.add_style_tag(content=WIDE_FONT_CSS)
+    _visible_bets_box(page)
+    assert page.locator("#cup-bets").input_value() == LONG_BETS
+    _assert_text_controls_at_least_16px(page)
+    _assert_fits(page, "bets page with long bets")
+    buttons = page.evaluate(BETS_PAGE_JS)
+    assert [b["id"] for b in buttons] == ["save-bets-btn", "skip-bets-link"]
+    for b in buttons:
+        assert b["height"] >= 64, b
+        assert b["font"] >= 20, b
+        assert b["width"] >= b["inner"] - 1, b
+        assert not b["clipped"], b
 
 
 # Not 320px: with the wide font, the pure-cup completion page's photo buttons

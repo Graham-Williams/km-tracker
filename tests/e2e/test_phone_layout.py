@@ -604,6 +604,7 @@ OTHER_PAGES = {
     "score-edit": _page_score_edit,
     "session-new": _page_session_new,
     "session-race-wii": _session_page("wii", 0),
+    "session-bets": lambda db: _session_page("wii", 0)(db) + "/bets",
     "session-race-switch": _session_page("mk8dx", 1),
     "session-race-mixed": _session_page("mixed", 2, "wii"),
     "session-complete-wii": _session_page(
