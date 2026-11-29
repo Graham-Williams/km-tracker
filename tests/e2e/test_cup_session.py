@@ -19,6 +19,9 @@ def _start_session(page, base_url):
     _setup_players(page, base_url)
     page.goto(f"{base_url}/cup-session/new")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
 
 
@@ -227,6 +230,9 @@ def test_line_score_keystroke_that_leaves_the_score_blank_keeps_the_mark(page, b
     _create_player(page, base_url, "Bob")
     page.goto(f"{base_url}/cup-session/new")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
     _play_to_completion(page)
 

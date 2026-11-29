@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}Bets — KM Tracker{% endblock %}
+{% block back %}<a class="back-link" href="/">← Home</a>{% endblock %}
+{% block heading %}Any bets?{% endblock %}
+{% block subtitle %}<p class="page-subtitle">Get your bets in before the first race.</p>{% endblock %}
+
+{% block styles %}
+<style>
+    /* Big, full-width, stacked actions, like the race page's: this step is
+       tapped through on a phone at game night. */
+    .bets-actions { display: flex; flex-direction: column; gap: var(--space-3); }
+    .bets-action {
+        width: 100%; min-height: 64px; padding: var(--space-2) var(--space-3);
+        font-size: 1.25rem; white-space: normal; border-radius: var(--radius-lg);
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<form class="form card" method="post" action="{{ url_for('cup_session_save_bets', cup_id=cup.id) }}" id="bets-form">
+    <div class="field">
+        <label for="cup-bets">Bets</label>
+        <textarea name="bets" id="cup-bets" placeholder="Who beats whom, by how much, and what's riding on it" rows="4">{{ cup.bets or '' }}</textarea>
+    </div>
+    <div class="bets-actions">
+        <button type="submit" class="btn btn-primary bets-action" id="save-bets-btn">Save bets</button>
+        <a href="{{ url_for('cup_session_race', cup_id=cup.id) }}" class="btn btn-secondary bets-action" id="skip-bets-link">{% if cup.bets %}Back to racing{% else %}No bets — start racing{% endif %}</a>
+    </div>
+</form>
+{% endblock %}

@@ -5,6 +5,7 @@ the app rejects it cleanly (flash + redirect, or a 4xx) without persisting
 anything.
 """
 
+import re
 from db import get_connection
 from helpers import create_cup_with_scores, create_player
 
@@ -224,7 +225,7 @@ def test_soft_deleted_in_progress_cup_does_not_wedge_the_slot(client):
     assert client.get("/cup-session/new").status_code == 200
     resp = client.post("/cup-session/new", data={"player_ids[]": ["1", "2"]})
     assert resp.status_code == 302
-    new_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+    new_id = int(re.search(r"/cup-session/(\d+)", resp.headers["Location"]).group(1))
     assert new_id != cup_id
     assert client.get(f"/cup-session/{new_id}").status_code == 200
 

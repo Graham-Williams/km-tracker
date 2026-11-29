@@ -1172,7 +1172,7 @@ def delete_player(player_id):
 def cups():
     conn = get_connection()
     rows = conn.execute(
-        "SELECT id, date, notes, game_edition, first_edition FROM cups "
+        "SELECT id, date, notes, bets, game_edition, first_edition FROM cups "
         "WHERE deleted_at IS NULL AND status = 'completed' ORDER BY date DESC"
     ).fetchall()
     cup_ids = [r["id"] for r in rows]
@@ -1241,6 +1241,7 @@ def cups():
 def create_cup():
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None
+    bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
     if date_str:
@@ -1285,7 +1286,8 @@ def create_cup():
     conn = get_connection()
     try:
         cursor = conn.execute(
-            "INSERT INTO cups (date, notes) VALUES (?, ?)", (date_utc, notes)
+            "INSERT INTO cups (date, notes, bets) VALUES (?, ?, ?)",
+            (date_utc, notes, bets),
         )
         cup_id = cursor.lastrowid
         save_scores(conn, cup_id, scores_data)
@@ -1324,7 +1326,7 @@ def edit_cup(cup_id):
     cup = conn.execute(
         # Only a finished cup is edited here: a live cup is played from its
         # session page (#120) and a cancelled cup has no scores to edit (#129).
-        "SELECT id, date, notes, game_edition, first_edition FROM cups "
+        "SELECT id, date, notes, bets, game_edition, first_edition FROM cups "
         "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
         (cup_id,),
     ).fetchone()
@@ -1400,6 +1402,10 @@ def update_cup(cup_id):
 
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None
+    # No bets key keeps the stored bets; a present field (even blank) replaces
+    # them. Applied inside the guarded UPDATE below.
+    bets_sent = "bets" in request.form
+    bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
     if not date_str:
@@ -1427,8 +1433,9 @@ def update_cup(cup_id):
         # submission (every score box cleared, or every row removed) would
         # silently wipe the scoreboard and leave a completed cup with nothing
         # in it (issue #78). Reject it the way create_cup does, writing
-        # nothing — not even the date/notes. A cup that already has no scores
-        # (e.g. one emptied by that old bug) can still take a date/notes edit.
+        # nothing — not even the date/notes/bets. A cup that already has no
+        # scores (e.g. one emptied by that old bug) can still take a
+        # date/notes/bets edit.
         conn.close()
         flash("A cup must have at least one player with a score.")
         return redirect(url_for("edit_cup", cup_id=cup_id))
@@ -1461,9 +1468,10 @@ def update_cup(cup_id):
         # only when it hit the row, so a cup whose status changed since the
         # check above takes nothing.
         result = conn.execute(
-            "UPDATE cups SET date = ?, notes = ? "
+            "UPDATE cups SET date = ?, notes = ?, "
+            "bets = CASE WHEN ? THEN ? ELSE bets END "
             "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
-            (date_utc, notes, cup_id),
+            (date_utc, notes, bets_sent, bets, cup_id),
         )
         if result.rowcount == 0:
             conn.rollback()
@@ -2574,6 +2582,47 @@ def cup_session_create():
         return redirect(url_for("cup_session_new"))
     finally:
         conn.close()
+    # Bets get their own step before the first race: a reminder, not a gate.
+    # The race page never redirects here, so skipping it is just a link.
+    return redirect(url_for("cup_session_bets", cup_id=cup_id))
+
+
+@app.route("/cup-session/<int:cup_id>/bets")
+def cup_session_bets(cup_id):
+    """The "Any bets?" step between Start Cup and the wheel. Also reached from
+    the race page's Edit link to change the bets mid-cup."""
+    conn = get_connection()
+    cup = conn.execute(
+        "SELECT id, bets FROM cups "
+        "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
+        (cup_id,),
+    ).fetchone()
+    conn.close()
+    if cup is None:
+        abort(404)
+    return render_template("cup_session_bets.html", cup=cup)
+
+
+@app.route("/cup-session/<int:cup_id>/bets", methods=["POST"])
+def cup_session_save_bets(cup_id):
+    """Save a live cup's bets (stripped; blank clears them to NULL). The
+    in-progress guard is in the UPDATE itself, so a completed, cancelled,
+    deleted or nonexistent cup is a friendly reject that writes nothing."""
+    bets = request.form.get("bets", "").strip() or None
+    conn = get_connection()
+    try:
+        result = conn.execute(
+            "UPDATE cups SET bets = ? "
+            "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
+            (bets, cup_id),
+        )
+        if result.rowcount == 0:
+            conn.rollback()
+            flash("Bets can only be changed here while a cup is in progress.")
+            return redirect(url_for("cups"))
+        conn.commit()
+    finally:
+        conn.close()
     return redirect(url_for("cup_session_race", cup_id=cup_id))
 
 
@@ -2581,7 +2630,7 @@ def _get_cup_session(cup_id):
     """Fetch a cup session with its players, races, and veto state. Returns None if not found."""
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, status, voto_count, game_edition, first_edition "
+        "SELECT id, date, notes, bets, status, voto_count, game_edition, first_edition "
         "FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
@@ -2883,7 +2932,7 @@ def cup_session_next_race(cup_id):
 def cup_session_complete(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, status, voto_count, game_edition, first_edition FROM cups "
+        "SELECT id, date, notes, bets, status, voto_count, game_edition, first_edition FROM cups "
         "WHERE id = ? AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
@@ -2995,6 +3044,10 @@ def cup_session_submit(cup_id):
             )
 
     notes = request.form.get("notes", "").strip() or None
+    # A request without a bets key keeps the stored bets; a present field (even
+    # blank, which clears them) replaces them. Applied inside the guarded UPDATE.
+    bets_sent = "bets" in request.form
+    bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
     # Parse date or keep existing. A bad date or offset rejects the submit
@@ -3117,15 +3170,17 @@ def cup_session_submit(cup_id):
         # can never be shifted twice and line_changes can't be duplicated.
         if date_utc:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, date = ?, status = 'completed' "
+                "UPDATE cups SET notes = ?, bets = CASE WHEN ? THEN ? ELSE bets END, "
+                "date = ?, status = 'completed' "
                 "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
-                (notes, date_utc, cup_id),
+                (notes, bets_sent, bets, date_utc, cup_id),
             )
         else:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, status = 'completed' "
+                "UPDATE cups SET notes = ?, bets = CASE WHEN ? THEN ? ELSE bets END, "
+                "status = 'completed' "
                 "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
-                (notes, cup_id),
+                (notes, bets_sent, bets, cup_id),
             )
         if result.rowcount == 0:
             # Lost the race: another request completed/cancelled this cup after

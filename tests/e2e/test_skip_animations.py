@@ -27,6 +27,9 @@ def _start_session(page, base_url):
     _create_player(page, base_url, "Bob")
     page.goto(f"{base_url}/cup-session/new")
     page.click('button[type="submit"]')
+    # Start Cup lands on the "Any bets?" step; skip it to reach the race.
+    page.wait_for_url("**/cup-session/*/bets")
+    page.click("#skip-bets-link")
     page.wait_for_url("**/cup-session/*")
 
 
