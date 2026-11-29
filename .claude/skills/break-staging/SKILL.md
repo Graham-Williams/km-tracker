@@ -410,11 +410,11 @@ exceptions), silent acceptance of nonsense, or state corruption.
   cup's id (expect 404, not 500).
 
 ### Surface B — out-of-order & double-submit session flows (state machine)
-The live-cup state machine: `new → (spin / half-veto / voto / next-race)* →
-complete`, or `cancel`. Guards check `cups.status='in_progress'` but do
+The live-cup state machine: `new → bets (save or skip) → (spin / half-veto /
+voto / next-race / bets)* → complete`, or `cancel`. Guards check `cups.status='in_progress'` but do
 per-request read-check-write without locking. Attack the ordering:
 - **Actions on a non-in-progress cup:** `spin` / `voto` / `half-veto` /
-  `next-race` / `complete` against a **completed** or **cancelled** cup (use the
+  `next-race` / `bets` / `complete` against a **completed** or **cancelled** cup (use the
   seeded completed cups). Expect clean rejection, not mutation.
 - **Complete twice:** `GET /cup-session/<id>/complete` is allowed even when the
   cup is already completed — then `POST` it again. Does it overwrite scores /
