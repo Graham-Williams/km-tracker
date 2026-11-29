@@ -428,3 +428,66 @@ def test_session_bets_reach_history(client):
     _play(client)
     _complete(client, bets="Alice beats Bob")
     assert b"<strong>Bets:</strong> Alice beats Bob" in client.get("/cups").data
+
+
+# =============================================================================
+# Omitted key vs blank field: only a present `bets` field changes the bets
+# =============================================================================
+
+
+def test_completion_without_a_bets_key_keeps_the_bets(client):
+    _players(client)
+    _start(client, bets="Alice beats Bob")
+    _play(client)
+    _complete(client, notes="Fun night")  # no bets key at all
+    cup = _cup()
+    assert cup["status"] == "completed"
+    assert (cup["notes"], cup["bets"]) == ("Fun night", "Alice beats Bob")
+
+
+def test_dated_completion_without_a_bets_key_keeps_the_bets(client):
+    _players(client)
+    _start(client, bets="Alice beats Bob")
+    _play(client)
+    _complete(client, date="2026-03-01T20:00", tz_offset="0")
+    conn = get_connection()
+    row = conn.execute("SELECT date, bets, status FROM cups WHERE id = 1").fetchone()
+    conn.close()
+    assert row["date"] == "2026-03-01 20:00:00"
+    assert (row["bets"], row["status"]) == ("Alice beats Bob", "completed")
+
+
+def test_edit_without_a_bets_key_keeps_the_bets(client):
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    _edit_cup(client, notes="New notes")  # no bets key at all
+    cup = _cup()
+    assert (cup["notes"], cup["bets"]) == ("New notes", "Old bets")
+
+
+def test_edit_with_a_blank_bets_field_still_clears_them(client):
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    _edit_cup(client, bets="  ")
+    assert _cup()["bets"] is None
+
+
+def test_edit_with_a_bets_value_still_overwrites(client):
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    _edit_cup(client, bets="New bets")
+    assert _cup()["bets"] == "New bets"
+
+
+def test_completion_without_a_bets_key_still_clears_notes(client):
+    """Notes keep their old rule: a missing notes key still means none."""
+    _players(client)
+    _start(client, bets="Alice beats Bob")
+    _play(client)
+    client.post(
+        "/cup-session/1/complete",
+        data={"tz_offset": "", "player_ids[]": ["1", "2"],
+              "scores[]": ["100", "80"], "lines[]": ["0", "0"]},
+    )
+    cup = _cup()
+    assert (cup["notes"], cup["bets"]) == (None, "Alice beats Bob")

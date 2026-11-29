@@ -1402,6 +1402,9 @@ def update_cup(cup_id):
 
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None
+    # No bets key keeps the stored bets; a present field (even blank) replaces
+    # them. Applied inside the guarded UPDATE below.
+    bets_sent = "bets" in request.form
     bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
@@ -1465,9 +1468,10 @@ def update_cup(cup_id):
         # only when it hit the row, so a cup whose status changed since the
         # check above takes nothing.
         result = conn.execute(
-            "UPDATE cups SET date = ?, notes = ?, bets = ? "
+            "UPDATE cups SET date = ?, notes = ?, "
+            "bets = CASE WHEN ? THEN ? ELSE bets END "
             "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
-            (date_utc, notes, bets, cup_id),
+            (date_utc, notes, bets_sent, bets, cup_id),
         )
         if result.rowcount == 0:
             conn.rollback()
@@ -3002,6 +3006,9 @@ def cup_session_submit(cup_id):
             )
 
     notes = request.form.get("notes", "").strip() or None
+    # A request without a bets key keeps the stored bets; a present field (even
+    # blank, which clears them) replaces them. Applied inside the guarded UPDATE.
+    bets_sent = "bets" in request.form
     bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
@@ -3125,15 +3132,17 @@ def cup_session_submit(cup_id):
         # can never be shifted twice and line_changes can't be duplicated.
         if date_utc:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, bets = ?, date = ?, status = 'completed' "
+                "UPDATE cups SET notes = ?, bets = CASE WHEN ? THEN ? ELSE bets END, "
+                "date = ?, status = 'completed' "
                 "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
-                (notes, bets, date_utc, cup_id),
+                (notes, bets_sent, bets, date_utc, cup_id),
             )
         else:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, bets = ?, status = 'completed' "
+                "UPDATE cups SET notes = ?, bets = CASE WHEN ? THEN ? ELSE bets END, "
+                "status = 'completed' "
                 "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
-                (notes, bets, cup_id),
+                (notes, bets_sent, bets, cup_id),
             )
         if result.rowcount == 0:
             # Lost the race: another request completed/cancelled this cup after
