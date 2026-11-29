@@ -219,12 +219,15 @@ def test_race_page_shows_bets_with_an_edit_link(client):
     assert 'href="/cup-session/1/bets"' in card and ">Edit</a>" in card
 
 
-def test_race_page_hides_the_bets_block_without_bets(client):
+def test_race_page_without_bets_offers_an_add_link_not_a_card(client):
+    # Skipping the bets step must not strand the cup without a way to add bets.
     _players(client)
     _start(client)
     body = client.get("/cup-session/1").get_data(as_text=True)
     assert 'id="cup-bets"' not in body
-    assert 'href="/cup-session/1/bets"' not in body
+    link = body.split('id="add-bets-link"', 1)[1][:80]
+    assert ">Add bets</a>" in link
+    assert 'href="/cup-session/1/bets" class="cup-bets-add" id="add-bets-link"' in body
 
 
 def test_race_page_escapes_bets(client):

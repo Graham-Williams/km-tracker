@@ -222,6 +222,11 @@
         display: inline-flex; align-items: center; min-height: 44px; margin: -12px 0;
         padding: 0 var(--space-2); font-size: 0.9rem;
     }
+    .cup-bets-add-row { margin-top: var(--space-4); text-align: center; }
+    .cup-bets-add {
+        display: inline-flex; align-items: center; min-height: 44px;
+        padding: 0 var(--space-3); font-size: 0.9rem;
+    }
     .cup-bets-text {
         font-size: 0.9rem; color: var(--color-text); margin: var(--space-1) 0 0;
         white-space: pre-wrap; overflow-wrap: anywhere;
@@ -402,6 +407,9 @@
         </div>
         <p class="cup-bets-text">{{ cup.bets }}</p>
     </div>
+    {% else %}
+    <!-- Skipped the bets step: a quiet way back to it mid-cup. -->
+    <p class="cup-bets-add-row"><a href="{{ url_for('cup_session_bets', cup_id=cup.id) }}" class="cup-bets-add" id="add-bets-link">Add bets</a></p>
     {% endif %}
 
     <!-- Half Veto Modal -->
