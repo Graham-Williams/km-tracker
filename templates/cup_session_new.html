@@ -64,6 +64,11 @@
         <button type="button" id="add-player-btn" class="btn btn-secondary btn-sm">Add</button>
     </div>
 
+    <div class="field">
+        <label for="cup-bets">Bets</label>
+        <textarea name="bets" id="cup-bets" placeholder="Any bets? (optional)" rows="2"></textarea>
+    </div>
+
     <div class="field-row">
         <button type="submit" class="btn btn-primary">Start Cup</button>
         <a href="{{ url_for('index') }}" class="btn btn-secondary">Cancel</a>

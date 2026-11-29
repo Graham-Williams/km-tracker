@@ -2534,6 +2534,9 @@ def cup_session_create():
     # NULL.
     first_edition = flip_first_console() if edition == MIXED_EDITION else None
 
+    # Free-text bets, stored like notes: stripped, and blank means none (NULL).
+    bets = request.form.get("bets", "").strip() or None
+
     # Use second precision (not :00) so two sessions started in the same minute
     # don't collide on the cups.date UNIQUE constraint (issue #32).
     date_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -2545,10 +2548,10 @@ def cup_session_create():
         # conditional INSERT only creates the cup if no in-progress cup exists,
         # so at most one wins the race; the loser sees rowcount == 0.
         cursor = conn.execute(
-            "INSERT INTO cups (date, status, game_edition, first_edition) "
-            "SELECT ?, 'in_progress', ?, ? "
+            "INSERT INTO cups (date, status, game_edition, first_edition, bets) "
+            "SELECT ?, 'in_progress', ?, ?, ? "
             "WHERE NOT EXISTS (SELECT 1 FROM cups WHERE status = 'in_progress' AND deleted_at IS NULL)",
-            (date_utc, edition, first_edition),
+            (date_utc, edition, first_edition, bets),
         )
         if cursor.rowcount == 0:
             # Lost the race: another request started a cup in the gap. Redirect
@@ -2581,7 +2584,7 @@ def _get_cup_session(cup_id):
     """Fetch a cup session with its players, races, and veto state. Returns None if not found."""
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, status, voto_count, game_edition, first_edition "
+        "SELECT id, date, notes, bets, status, voto_count, game_edition, first_edition "
         "FROM cups WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
@@ -2883,7 +2886,7 @@ def cup_session_next_race(cup_id):
 def cup_session_complete(cup_id):
     conn = get_connection()
     cup = conn.execute(
-        "SELECT id, date, notes, status, voto_count, game_edition, first_edition FROM cups "
+        "SELECT id, date, notes, bets, status, voto_count, game_edition, first_edition FROM cups "
         "WHERE id = ? AND deleted_at IS NULL",
         (cup_id,),
     ).fetchone()
@@ -2995,6 +2998,7 @@ def cup_session_submit(cup_id):
             )
 
     notes = request.form.get("notes", "").strip() or None
+    bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
     # Parse date or keep existing. A bad date or offset rejects the submit
@@ -3117,15 +3121,15 @@ def cup_session_submit(cup_id):
         # can never be shifted twice and line_changes can't be duplicated.
         if date_utc:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, date = ?, status = 'completed' "
+                "UPDATE cups SET notes = ?, bets = ?, date = ?, status = 'completed' "
                 "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
-                (notes, date_utc, cup_id),
+                (notes, bets, date_utc, cup_id),
             )
         else:
             result = conn.execute(
-                "UPDATE cups SET notes = ?, status = 'completed' "
+                "UPDATE cups SET notes = ?, bets = ?, status = 'completed' "
                 "WHERE id = ? AND status = 'in_progress' AND deleted_at IS NULL",
-                (notes, cup_id),
+                (notes, bets, cup_id),
             )
         if result.rowcount == 0:
             # Lost the race: another request completed/cancelled this cup after

@@ -132,6 +132,10 @@
         <label for="cup-notes">Notes</label>
         <textarea name="notes" id="cup-notes" placeholder="Notes (optional)" rows="2">{{ cup.notes or '' }}</textarea>
     </div>
+    <div class="field">
+        <label for="cup-bets">Bets</label>
+        <textarea name="bets" id="cup-bets" placeholder="Bets (optional)" rows="2">{{ cup.bets or '' }}</textarea>
+    </div>
     <input type="hidden" name="tz_offset" id="tz-offset">
 
     <div>
