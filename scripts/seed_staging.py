@@ -64,6 +64,10 @@ TWO_PLAYER_CUP_INDEXES = frozenset({8, 9, 10})
 IN_PROGRESS_FIRST_EDITION = "wii"
 IN_PROGRESS_MAPS = ["Luigi Circuit", "Coconut Mall"]
 
+# Free-text bets on a few seeded cups and the in-progress one, so the race page,
+# completion form and history all have bets to show on staging.
+SEED_BETS = "Test Toad beats Dummy Diddy by 10+\nLast place picks the next cup"
+
 
 def seed_cup_edition(index):
     """Deterministic (game_edition, first_edition) for seeded completed cup N.
@@ -222,10 +226,13 @@ def _insert_completed_cups(conn, rng, player_ids):
             r["won_tiebreaker"] = True if (i == 1 and tied_with_prev) else None
 
         notes = None if c % 3 else f"Staging demo cup #{c + 1}"
+        # Bets on every fourth cup (some with notes, some without), so history
+        # shows the bets line on its own and next to notes.
+        bets = SEED_BETS if c % 4 == 1 else None
         cur = conn.execute(
-            "INSERT INTO cups (date, notes, status, game_edition, first_edition) "
-            "VALUES (?, ?, 'completed', ?, ?)",
-            (date_utc, notes, edition, first_edition),
+            "INSERT INTO cups (date, notes, bets, status, game_edition, first_edition) "
+            "VALUES (?, ?, ?, 'completed', ?, ?)",
+            (date_utc, notes, bets, edition, first_edition),
         )
         cup_id = cur.lastrowid
         # A live session records its roster in cup_players; mirror that so
@@ -276,9 +283,9 @@ def _insert_in_progress_cup(conn, rng, player_ids):
     races played, none of the second half, no scores yet)."""
     date_utc = "2026-07-01 20:00:00"
     cur = conn.execute(
-        "INSERT INTO cups (date, status, voto_count, game_edition, first_edition) "
-        "VALUES (?, 'in_progress', 0, ?, ?)",
-        (date_utc, MIXED_EDITION, IN_PROGRESS_FIRST_EDITION),
+        "INSERT INTO cups (date, status, voto_count, game_edition, first_edition, bets) "
+        "VALUES (?, 'in_progress', 0, ?, ?, ?)",
+        (date_utc, MIXED_EDITION, IN_PROGRESS_FIRST_EDITION, SEED_BETS),
     )
     cup_id = cur.lastrowid
 

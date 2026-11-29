@@ -404,7 +404,7 @@ exceptions), silent acceptance of nonsense, or state corruption.
   edition's course list; confirm junk lands in `races.map`.
 - **Tiebreaker scope:** `POST /cups` with `tiebreakers[]` referencing a player id
   **not** in `player_ids[]`; empty/oversized/duplicate tiebreaker sets.
-- **String fields:** very long `name`/`notes`, unicode, HTML/`<script>` (check it's
+- **String fields:** very long `name`/`notes`/`bets`, unicode, HTML/`<script>` (check it's
   escaped in the rendered page, not reflected raw), whitespace-only `name`.
 - **Unknown ids:** every `<int:id>` route with a nonexistent id and a deleted
   cup's id (expect 404, not 500).

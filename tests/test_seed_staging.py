@@ -245,3 +245,23 @@ def test_is_staging_path_matcher():
     assert not seed_staging.is_staging_path("/data/km_tracker.db")
     # Only the basename is matched, not the directory.
     assert not seed_staging.is_staging_path("/staging/km_tracker.db")
+
+
+def test_seed_includes_bets(tmp_path):
+    """Staging shows bets on the race page (the in-progress cup) and in history
+    (some completed cups, not all)."""
+    db_path = str(tmp_path / "km_tracker.staging.db")
+    assert seed_staging.main(["--db", db_path, "--reset"]) == 0
+    conn = get_connection(db_path)
+    try:
+        live = conn.execute(
+            "SELECT bets FROM cups WHERE status = 'in_progress'"
+        ).fetchone()["bets"]
+        done = [r["bets"] for r in conn.execute(
+            "SELECT bets FROM cups WHERE status = 'completed'"
+        )]
+    finally:
+        conn.close()
+    assert live == seed_staging.SEED_BETS
+    assert seed_staging.SEED_BETS in done
+    assert None in done
