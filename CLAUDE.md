@@ -590,9 +590,9 @@ must not regress:
   all. Covered end to end by `tests/e2e/test_cup_edit.py`.
 - **Empty cup edit (#78):** `save_scores` DELETEs every row before re-inserting,
   so `update_cup` rejects a submission with no scores (every score box cleared)
-  with the same flash as `create_cup`, writing nothing (not even date/notes).
+  with the same flash as `create_cup`, writing nothing (not even date/notes/bets).
   The guard applies only when the cup currently has score rows, so an
-  already-scoreless cup can still take a date/notes-only edit — and that edit
+  already-scoreless cup can still take a date/notes/bets-only edit — and that edit
   skips `save_scores` entirely, so its DELETE can't wipe scores a concurrent
   request saved after the guard's check.
 
@@ -787,6 +787,15 @@ A cup's roster is set at creation but can be edited **while the cup is in progre
 ### Completion form: every player needs a score (issue #73)
 
 `POST /cup-session/<id>/complete` rejects a submit in which any rostered player's score is blank: the live roster is exactly who played (mid-cup editing removes anyone who left), so a blank row is a mistake, not a choice. The check runs after the roster-freshness guard, names the missing players in form order ("Enter a score for Alice and Bob."), writes nothing and leaves the cup `in_progress`. It replaced the old "at least one player" rule, under which a partial submit completed the cup without the skipped player. **The manual history forms (`/cups/new`, `/cups/<id>/edit`) are deliberately unchanged** — there a blank row still means "no score for that player". The template (`cup_session_complete.html`) mirrors the rule before the round trip: `#submit-warning` (rendered on every cup now, directly above the submit button) shows the same sentence, the blank inputs get `aria-invalid` + `.is-invalid` (both console halves on a mixed row, since the total is readonly) and the first one is focused; entering a score in a row (the raw score, a console half, or a Wii row's Line score column) clears its marks, but only once the row actually holds a score. The prefix lives in ONE constant, `app.MISSING_SCORES_MSG_PREFIX` (injected as `missing_scores_msg_prefix|tojson`), and `missing_scores_message(names)` builds the server's flash — the client joins the row names the same way. `initPhotoScore` takes `ownsEmptyGuard: false` on this page so its all-empty check doesn't show a second message; `/cups/new` keeps it. Tests: `test_submit_cup_names_*`, `test_missing_scores_message_wording` and `test_complete_page_injects_the_missing_scores_prefix` in `tests/test_cup_session.py`, `test_mixed_completion_names_the_player_with_a_blank_row`, and the e2e `test_blank_score*` / `test_line_score_keystroke_that_leaves_the_score_blank_keeps_the_mark` / `test_server_rejects_blank_scores_when_the_guard_is_bypassed` / `test_a_blank_row_names_that_player_on_a_mixed_cup` / `test_failed_attach_confirm_waits_for_the_scores_on_the_completion_page`.
+
+### Cup bets (`cups.bets`)
+
+Optional free text for the bets made on a cup, stored apart from `notes` in a nullable `cups.bets TEXT` column (`schema.sql` plus a guarded `ALTER TABLE` in `db.run_migrations`, no backfill). There is no structure and no settlement logic: it is a note with its own label.
+
+- **Written** exactly like notes (stripped; empty or whitespace-only is NULL) by four doors: the session start (`cup_session_create`, inside the atomic conditional INSERT), the completion form (`cup_session_submit`, in both branches of the conditional completing UPDATE), manual Add Cup (`create_cup`) and Edit Cup (`update_cup`). Each guard that writes nothing on a rejected request writes no bets either (lost start race, #78 empty edit, #120 live cup, every completion reject). A form that omits the field writes NULL, as notes does.
+- **Read** by the race page (`_get_cup_session`; a read-only `#cup-bets` card below the race controls, so a long entry never pushes the wheel or the action buttons down; hidden when NULL), the completion form (prefilled `#cup-bets` textarea next to Notes), the edit form, and `/cups` history (its own `.list-meta` line labelled "Bets:", after notes). Every display is Jinja-escaped, keeps line breaks (`white-space: pre-wrap`) and wraps a long unbroken string (`overflow-wrap: anywhere`).
+- **Staging seed** puts `SEED_BETS` on every fourth completed cup and on the in-progress cup. The break-staging fingerprint keys on counts, names and the live cup's shape, so bets do not affect it.
+- Tests: `tests/test_cup_bets.py` (every write door, blank to NULL, guards, escaping), `tests/test_db.py::test_migration_adds_bets_to_existing_db`, and `tests/e2e/test_cup_bets.py` (start to history in a browser, 16px boxes, long bets wrapping at 320/390/1280px). `tests/e2e/test_phone_layout.py` seeds `LONG_BETS` on every cup, so its existing fit checks cover the bets block and boxes too.
 
 ## Photo Score Entry
 
