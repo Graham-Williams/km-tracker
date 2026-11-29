@@ -89,6 +89,13 @@ ROSTER = [
 BREAKABLE_ROSTER = [r for r in ROSTER if " " in r[0] or len(r[0]) < NAME_LIMIT]
 
 LONG_NOTES = "Notes that run on for a while to fill the width of the card. " * 3
+# Bets are free text, so they get a long unbroken token (a pasted URL, a row of
+# !!!) as well as line breaks: neither may widen the race page or history.
+LONG_BETS = (
+    "Alice beats Bob by ten or more\n"
+    + "W" * 120
+    + "\nLoser buys pizza for the whole room, no excuses this time."
+)
 
 # Text-entry controls: the ones a phone keyboard opens for. Checkboxes, file
 # pickers and range sliders have no text to zoom to.
@@ -120,9 +127,9 @@ def _seed_completed_cup(db_path, players, edition, first_edition=None,
     """A completed cup with a score for every player. Lines apply on Wii only."""
     conn = get_connection(db_path)
     cup_id = conn.execute(
-        "INSERT INTO cups (date, notes, status, game_edition, first_edition) "
-        "VALUES (?, ?, 'completed', ?, ?)",
-        (date, LONG_NOTES, edition, first_edition),
+        "INSERT INTO cups (date, notes, bets, status, game_edition, first_edition) "
+        "VALUES (?, ?, ?, 'completed', ?, ?)",
+        (date, LONG_NOTES, LONG_BETS, edition, first_edition),
     ).lastrowid
     score_ids = []
     for i, (pid, _name, has_line, line) in enumerate(players):
@@ -148,9 +155,9 @@ def _seed_session(db_path, players, edition, races, first_edition=None):
     """An in-progress cup session with `races` races already played."""
     conn = get_connection(db_path)
     cup_id = conn.execute(
-        "INSERT INTO cups (date, status, game_edition, first_edition) "
-        "VALUES ('2026-09-02 20:00:00', 'in_progress', ?, ?)",
-        (edition, first_edition),
+        "INSERT INTO cups (date, status, game_edition, first_edition, bets) "
+        "VALUES ('2026-09-02 20:00:00', 'in_progress', ?, ?, ?)",
+        (edition, first_edition, LONG_BETS),
     ).lastrowid
     for pid, *_ in players:
         conn.execute(
