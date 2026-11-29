@@ -146,10 +146,16 @@
         z-index: 100; align-items: center; justify-content: center;
     }
     .modal-overlay.active { display: flex; }
+    /* Capped at the viewport (dvh where supported, vh otherwise) and
+       scrolling inside, so a tall modal (six players' half-veto rows on a
+       landscape phone) never pushes rows off the top of the screen. */
     .modal {
         background: var(--color-surface); border-radius: var(--radius-lg);
         padding: var(--space-5); max-width: 320px; width: 90%;
         text-align: center; box-shadow: var(--shadow-md);
+        max-height: calc(100vh - 2 * var(--space-4));
+        max-height: calc(100dvh - 2 * var(--space-4));
+        overflow-y: auto; overscroll-behavior: contain;
     }
     .modal h3 { margin-bottom: var(--space-3); }
     .modal p { margin-bottom: var(--space-4); color: var(--color-muted); }
@@ -665,7 +671,13 @@
 
         // --- Modal helpers ---
         function openModal(id) { document.getElementById(id).classList.add("active"); }
-        function closeModal(id) { document.getElementById(id).classList.remove("active"); }
+        // Closing a modal re-arms Next Race's short ignore window: on a small
+        // phone a modal's buttons can sit over Next Race, and the second tap
+        // of a double tap on Cancel/OK would otherwise record the race.
+        function closeModal(id) {
+            document.getElementById(id).classList.remove("active");
+            armNextRaceGrace();
+        }
 
         // Shared finalization for a landed course: show the result label,
         // swap Spin for Half Veto + Next Race and unlock them. Both the
@@ -742,16 +754,24 @@
         var completeBtn = document.getElementById("complete-btn");
         var actionBtn = nextRaceBtn || completeBtn;
 
-        // Next Race ignores taps for a moment after it appears. In instant
-        // mode a course lands as soon as /spin answers and Next Race takes
-        // Spin's place under the finger, so the second tap of a double tap
-        // on Spin would otherwise record the race.
+        // Next Race ignores taps for a moment after it appears or a modal
+        // closes over it. In instant mode a course lands as soon as /spin
+        // answers and Next Race takes Spin's place under the finger, so the
+        // second tap of a double tap on Spin would otherwise record the race.
         var LANDED_GRACE_MS = 600;
         var landedAt = 0;
         var graceTimer = null;
         // A voto, half veto or next-race request is waiting on the server:
         // Next Race stays locked until it answers.
         var requestInFlight = false;
+
+        // Restart the ignore window (after a landing, or a modal closing).
+        // enableNextRace re-checks nextRaceReady when it runs out, so this
+        // never enables a button that should stay locked.
+        function armNextRaceGrace() {
+            landedAt = Date.now();
+            if (actionBtn && !actionBtn.hidden) enableNextRace();
+        }
 
         function nextRaceReady() {
             return !!currentMap && !isSpinning && !requestInFlight &&
