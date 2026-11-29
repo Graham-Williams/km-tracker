@@ -134,6 +134,35 @@ def test_cups_first_edition_column_is_nullable(db_path):
     assert columns["first_edition"]["notnull"] == 0  # NULL for every pure cup
 
 
+def test_migration_adds_bets_to_existing_db(db_path):
+    """A cups table created before cup bets gets a nullable bets column: existing
+    rows read NULL and keep their notes. Idempotent."""
+    conn = get_connection(db_path)
+    conn.execute(
+        "CREATE TABLE cups (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "date DATETIME NOT NULL UNIQUE, notes TEXT, deleted_at DATETIME, "
+        "status TEXT NOT NULL DEFAULT 'completed', voto_count INTEGER NOT NULL DEFAULT 0, "
+        "game_edition TEXT NOT NULL DEFAULT 'wii', first_edition TEXT)"
+    )
+    conn.execute("INSERT INTO cups (date, notes) VALUES ('2026-01-01', 'old notes')")
+    conn.commit()
+    conn.close()
+
+    init_db(db_path)
+    init_db(db_path)  # idempotent — must not error on second run
+
+    conn = get_connection(db_path)
+    columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(cups)")}
+    row = conn.execute("SELECT notes, bets FROM cups WHERE id = 1").fetchone()
+    conn.execute("UPDATE cups SET bets = 'Alice beats Bob' WHERE id = 1")
+    stored = conn.execute("SELECT bets FROM cups WHERE id = 1").fetchone()["bets"]
+    conn.close()
+    assert "bets" in columns
+    assert columns["bets"]["notnull"] == 0
+    assert (row["notes"], row["bets"]) == ("old notes", None)
+    assert stored == "Alice beats Bob"
+
+
 def test_migration_adds_default_character_columns_to_existing_db(db_path):
     """A players table created without the default-character columns gets them
     (NULL for existing rows) and the migration is idempotent."""

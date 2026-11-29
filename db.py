@@ -70,6 +70,11 @@ def run_migrations(conn):
     if "first_edition" not in cup_columns:
         conn.execute("ALTER TABLE cups ADD COLUMN first_edition TEXT")
 
+    # Add cups.bets for DBs created before cup bets. Free text, kept apart from
+    # notes, nullable: an existing cup simply has no bets, so no backfill.
+    if "bets" not in cup_columns:
+        conn.execute("ALTER TABLE cups ADD COLUMN bets TEXT")
+
     # Add per-edition default-character columns for DBs created before
     # photo score entry. Nullable — no default character until set.
     player_columns = {row["name"] for row in conn.execute("PRAGMA table_info(players)")}
