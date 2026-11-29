@@ -22,15 +22,15 @@ from maps import courses_for
 SKIP_ANIM = "try { localStorage.setItem('km-skip-anim', '1'); } catch (e) {}"
 
 
-def _seed_session(db_path, races=0, edition="wii"):
-    """An in-progress two-player cup with `races` distinct courses played."""
+def _seed_session(db_path, races=0, edition="wii", players=("Alice", "Bob")):
+    """An in-progress cup with `races` distinct courses played."""
     conn = get_connection(db_path)
     cup_id = conn.execute(
         "INSERT INTO cups (date, status, game_edition) "
         "VALUES ('2026-09-02 20:00:00', 'in_progress', ?)",
         (edition,),
     ).lastrowid
-    for name in ("Alice", "Bob"):
+    for name in players:
         pid = conn.execute(
             "INSERT INTO players (name, has_line, line) VALUES (?, 0, 0)", (name,)
         ).lastrowid
@@ -395,3 +395,79 @@ def test_spin_recovers_from_a_failed_request(page, base_url, _server):
     page.unroute("**/spin")
     _land(page)
     _expect_landed_state(page)
+
+
+# --- Modals closing over Next Race -------------------------------------------------
+
+SIX_PLAYERS = ("Alice", "Bob", "Carol", "Dave", "Eve", "Frank")
+
+
+def test_a_double_tap_on_a_modal_button_never_records_a_race(browser, base_url, _server):
+    """On a small phone the Half Veto modal's Cancel sits over Next Race, so
+    the second tap of a double tap on Cancel used to land on Next Race. Every
+    modal close re-arms Next Race's short ignore window."""
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, has_touch=True)
+    try:
+        page = ctx.new_page()
+        cup_id = _seed_session(_server["db_path"], players=SIX_PLAYERS)
+        page.add_init_script(SKIP_ANIM)
+        page.goto(f"{base_url}/cup-session/{cup_id}")
+        posts = _next_race_posts(page)
+        _land(page)
+        # Well past the landing grace, so only the modal close can protect it.
+        page.wait_for_timeout(800)
+        expect(page.locator("#next-race-btn")).to_be_enabled()
+
+        page.locator("#half-veto-btn").tap()
+        cancel = page.locator("#half-veto-modal .modal-buttons .btn-secondary")
+        expect(cancel).to_be_visible()
+        box = cancel.bounding_box()
+        nb = page.locator("#next-race-btn").bounding_box()
+        # Tap the middle of where Cancel and Next Race overlap.
+        left, right = max(box["x"], nb["x"]), min(box["x"] + box["width"], nb["x"] + nb["width"])
+        top, bottom = max(box["y"], nb["y"]), min(box["y"] + box["height"], nb["y"] + nb["height"])
+        assert left < right and top < bottom, ("repro needs Cancel over Next Race", box, nb)
+        x, y = (left + right) / 2, (top + bottom) / 2
+
+        page.touchscreen.tap(x, y)
+        page.wait_for_timeout(150)
+        page.touchscreen.tap(x, y)
+        page.wait_for_timeout(500)
+        assert posts == []
+        expect(page.locator("#half-veto-modal.active")).to_have_count(0)
+        # And it comes back for a deliberate tap.
+        expect(page.locator("#next-race-btn")).to_be_enabled(timeout=2000)
+        assert _races_recorded(_server["db_path"]) == 0
+    finally:
+        ctx.close()
+
+
+def test_the_half_veto_modal_fits_a_landscape_phone(page, base_url, _server):
+    """568x320 with six players: the modal is capped at the viewport and
+    scrolls inside, so every player row (and Cancel) can be reached."""
+    page.set_viewport_size({"width": 568, "height": 320})
+    cup_id = _seed_session(_server["db_path"], players=SIX_PLAYERS)
+    page.add_init_script(SKIP_ANIM)
+    page.goto(f"{base_url}/cup-session/{cup_id}")
+    _land(page)
+    page.click("#half-veto-btn")
+    expect(page.locator("#half-veto-modal.active")).to_be_visible()
+
+    rect = page.evaluate(
+        """() => { const r = document.querySelector('#half-veto-modal .modal').getBoundingClientRect();
+                   return {top: r.top, bottom: r.bottom, h: innerHeight}; }"""
+    )
+    assert rect["top"] >= 0 and rect["bottom"] <= rect["h"], rect
+
+    unreachable = page.evaluate(
+        """() => Array.from(document.querySelectorAll(
+                '#half-veto-modal .player-picker li, #half-veto-modal .modal-buttons .btn'))
+            .filter(el => {
+                el.scrollIntoView({block: 'nearest'});
+                const r = el.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return !(hit && (hit === el || el.contains(hit)));
+            })
+            .map(el => el.textContent.trim())"""
+    )
+    assert unreachable == [], f"modal rows out of reach: {unreachable}"
