@@ -4,6 +4,14 @@
 {% block back %}<a class="back-link" href="/">← Home</a>{% endblock %}
 {% block heading %}Cups{% endblock %}
 
+{% block styles %}
+<style>
+    /* Bets keep their line breaks, and a long unbroken string wraps instead of
+       widening the page. */
+    .cup-bets-meta { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="stack">
     <a class="btn btn-primary btn-block" href="{{ url_for('cup_session_new') }}">Begin New Cup</a>
@@ -18,6 +26,9 @@
             <span class="list-title"><time datetime="{{ cup.date }}">{{ cup.date }}</time> <span class="badge badge-info">{{ cup|cup_edition_label }}</span></span>
             {% if cup.notes %}
             <span class="list-meta">{{ cup.notes }}</span>
+            {% endif %}
+            {% if cup.bets %}
+            <span class="list-meta cup-bets-meta"><strong>Bets:</strong> {{ cup.bets }}</span>
             {% endif %}
             {% set cup_scores = results.get(cup.id, []) %}
             {% if cup_scores %}

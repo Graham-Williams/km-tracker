@@ -1172,7 +1172,7 @@ def delete_player(player_id):
 def cups():
     conn = get_connection()
     rows = conn.execute(
-        "SELECT id, date, notes, game_edition, first_edition FROM cups "
+        "SELECT id, date, notes, bets, game_edition, first_edition FROM cups "
         "WHERE deleted_at IS NULL AND status = 'completed' ORDER BY date DESC"
     ).fetchall()
     cup_ids = [r["id"] for r in rows]
@@ -1241,6 +1241,7 @@ def cups():
 def create_cup():
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None
+    bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
     if date_str:
@@ -1285,7 +1286,8 @@ def create_cup():
     conn = get_connection()
     try:
         cursor = conn.execute(
-            "INSERT INTO cups (date, notes) VALUES (?, ?)", (date_utc, notes)
+            "INSERT INTO cups (date, notes, bets) VALUES (?, ?, ?)",
+            (date_utc, notes, bets),
         )
         cup_id = cursor.lastrowid
         save_scores(conn, cup_id, scores_data)
@@ -1324,7 +1326,7 @@ def edit_cup(cup_id):
     cup = conn.execute(
         # Only a finished cup is edited here: a live cup is played from its
         # session page (#120) and a cancelled cup has no scores to edit (#129).
-        "SELECT id, date, notes, game_edition, first_edition FROM cups "
+        "SELECT id, date, notes, bets, game_edition, first_edition FROM cups "
         "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
         (cup_id,),
     ).fetchone()
@@ -1400,6 +1402,7 @@ def update_cup(cup_id):
 
     date_str = request.form.get("date", "").strip()
     notes = request.form.get("notes", "").strip() or None
+    bets = request.form.get("bets", "").strip() or None
     tz_offset = request.form.get("tz_offset", "")
 
     if not date_str:
@@ -1427,8 +1430,9 @@ def update_cup(cup_id):
         # submission (every score box cleared, or every row removed) would
         # silently wipe the scoreboard and leave a completed cup with nothing
         # in it (issue #78). Reject it the way create_cup does, writing
-        # nothing — not even the date/notes. A cup that already has no scores
-        # (e.g. one emptied by that old bug) can still take a date/notes edit.
+        # nothing — not even the date/notes/bets. A cup that already has no
+        # scores (e.g. one emptied by that old bug) can still take a
+        # date/notes/bets edit.
         conn.close()
         flash("A cup must have at least one player with a score.")
         return redirect(url_for("edit_cup", cup_id=cup_id))
@@ -1461,9 +1465,9 @@ def update_cup(cup_id):
         # only when it hit the row, so a cup whose status changed since the
         # check above takes nothing.
         result = conn.execute(
-            "UPDATE cups SET date = ?, notes = ? "
+            "UPDATE cups SET date = ?, notes = ?, bets = ? "
             "WHERE id = ? AND deleted_at IS NULL AND status = 'completed'",
-            (date_utc, notes, cup_id),
+            (date_utc, notes, bets, cup_id),
         )
         if result.rowcount == 0:
             conn.rollback()

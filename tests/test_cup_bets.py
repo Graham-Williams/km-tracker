@@ -263,3 +263,168 @@ def test_completion_of_a_finished_cup_writes_no_bets(client):
     response = _complete(client, bets="Second try")
     assert response.status_code == 404
     assert _cup()["bets"] == "Original bets"
+
+
+# =============================================================================
+# Manual Add Cup (POST /cups) and Edit Cup (POST /cups/<id>/edit)
+# =============================================================================
+
+
+def _add_cup(client, bets=None, date="2026-03-15T20:00", scores=("100", "80"),
+             notes="Manual notes"):
+    data = {
+        "date": date,
+        "notes": notes,
+        "tz_offset": "0",
+        "player_ids[]": ["1", "2"],
+        "scores[]": list(scores),
+        "lines[]": ["0", "0"],
+    }
+    if bets is not None:
+        data["bets"] = bets
+    return client.post("/cups", data=data, follow_redirects=True)
+
+
+def _edit_cup(client, cup_id=1, bets=None, date="2026-03-15T20:00",
+              scores=("100", "80"), notes="Manual notes"):
+    data = {
+        "date": date,
+        "notes": notes,
+        "tz_offset": "0",
+        "player_ids[]": ["1", "2"],
+        "scores[]": list(scores),
+        "lines[]": ["0", "0"],
+    }
+    if bets is not None:
+        data["bets"] = bets
+    return client.post(f"/cups/{cup_id}/edit", data=data, follow_redirects=True)
+
+
+def test_add_cup_page_offers_a_bets_box(client):
+    _players(client)
+    body = client.get("/cups/new").get_data(as_text=True)
+    assert 'name="bets"' in body and 'id="cup-bets"' in body
+
+
+def test_add_cup_stores_bets(client):
+    _players(client)
+    _add_cup(client, bets="  Bob owes Alice a drink  ")
+    cup = _cup()
+    assert (cup["notes"], cup["bets"]) == ("Manual notes", "Bob owes Alice a drink")
+
+
+def test_add_cup_with_blank_or_missing_bets_stores_null(client):
+    _players(client)
+    _add_cup(client, bets="  ", date="2026-03-15T20:00")
+    _add_cup(client, date="2026-03-16T20:00")
+    assert _cup(1)["bets"] is None
+    assert _cup(2)["bets"] is None
+
+
+def test_rejected_add_cup_creates_nothing(client):
+    _players(client)
+    response = _add_cup(client, bets="Bets", scores=("", ""))
+    assert b"at least one player with a score" in response.data
+    assert _cup_count() == 0
+
+
+def test_edit_page_prefills_and_escapes_bets(client):
+    _players(client)
+    _add_cup(client, bets=XSS)
+    data = client.get("/cups/1/edit").data
+    assert XSS.encode() not in data
+    assert b'<textarea name="bets" id="cup-bets" rows="3">' + XSS_ESCAPED in data
+
+
+def test_edit_cup_updates_bets(client):
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    _edit_cup(client, bets="  New bets  ")
+    cup = _cup()
+    assert (cup["notes"], cup["bets"]) == ("Manual notes", "New bets")
+
+
+def test_edit_cup_with_blank_bets_clears_them(client):
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    _edit_cup(client, bets="")
+    assert _cup()["bets"] is None
+
+
+def test_rejected_edit_writes_no_bets(client):
+    """#78: an edit that would empty the scoreboard writes nothing — not the
+    date, not the notes, not the bets."""
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    response = _edit_cup(client, bets="New bets", notes="New notes", scores=("", ""))
+    assert b"at least one player with a score" in response.data
+    cup = _cup()
+    assert (cup["notes"], cup["bets"]) == ("Manual notes", "Old bets")
+
+
+def test_edit_of_a_live_cup_writes_no_bets(client):
+    """#120: a live cup refuses the edit form and writes nothing."""
+    _players(client)
+    _start(client, bets="Live bets")
+    response = _edit_cup(client, bets="Edited bets")
+    assert b"still in progress" in response.data
+    assert _cup()["bets"] == "Live bets"
+
+
+def test_edit_of_a_scoreless_cup_can_still_change_bets(client):
+    _players(client)
+    _add_cup(client, bets="Old bets")
+    conn = get_connection()
+    conn.execute("DELETE FROM scores WHERE cup_id = 1")
+    conn.commit()
+    conn.close()
+    _edit_cup(client, bets="Fixed bets", scores=("", ""))
+    assert _cup()["bets"] == "Fixed bets"
+
+
+# =============================================================================
+# History (GET /cups)
+# =============================================================================
+
+
+def _history_item(body, marker):
+    """The <li> of the cup whose row contains `marker`."""
+    for chunk in body.split('<li class="list-item"')[1:]:
+        if marker in chunk:
+            return chunk.split("</li>", 1)[0]
+    raise AssertionError(f"{marker!r} not in history")
+
+
+def test_history_shows_bets_on_their_own_line(client):
+    _players(client)
+    _add_cup(client, bets="Alice beats Bob", notes="Fun night")
+    body = client.get("/cups").get_data(as_text=True)
+    item = _history_item(body, "Fun night")
+    assert '<span class="list-meta">Fun night</span>' in item
+    assert (
+        '<span class="list-meta cup-bets-meta"><strong>Bets:</strong> '
+        "Alice beats Bob</span>"
+    ) in item
+
+
+def test_history_omits_the_bets_line_without_bets(client):
+    _players(client)
+    _add_cup(client, notes="No bets tonight")
+    item = _history_item(client.get("/cups").get_data(as_text=True), "No bets tonight")
+    assert "Bets:" not in item
+
+
+def test_history_escapes_bets(client):
+    _players(client)
+    _add_cup(client, bets=XSS)
+    data = client.get("/cups").data
+    assert XSS.encode() not in data
+    assert XSS_ESCAPED in data
+
+
+def test_session_bets_reach_history(client):
+    _players(client)
+    _start(client, bets="Alice beats Bob")
+    _play(client)
+    _complete(client, bets="Alice beats Bob")
+    assert b"<strong>Bets:</strong> Alice beats Bob" in client.get("/cups").data
