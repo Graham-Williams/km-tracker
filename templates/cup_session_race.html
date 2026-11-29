@@ -214,7 +214,7 @@
 
     /* Bets: free text kept as typed. pre-wrap keeps its line breaks, and a
        long unbroken string wraps instead of widening the page. */
-    .cup-bets { margin-top: var(--space-3); }
+    .cup-bets { margin-top: var(--space-4); }
     .cup-bets .section-heading { margin: 0; }
     .cup-bets-text {
         font-size: 0.9rem; color: var(--color-text); margin: var(--space-1) 0 0;
@@ -260,15 +260,6 @@
             {{ p.name }} (<strong class="hv-count" data-player-id="{{ p.player_id }}">{{ max_half_vetoes - p.half_veto_count }}</strong>){% if not loop.last %}, {% endif %}
             {% endfor %}
         </div>
-
-        {% if cup.bets %}
-        <!-- Bets entered when the cup started. Read-only here; they can be
-             edited on the completion form. -->
-        <div class="cup-bets" id="cup-bets">
-            <div class="section-heading">Bets</div>
-            <p class="cup-bets-text">{{ cup.bets }}</p>
-        </div>
-        {% endif %}
 
         <!-- Mid-cup roster editing: add/remove players while the cup is in
              progress. Plain form POSTs that redirect back here, so the reloaded
@@ -391,6 +382,16 @@
     {% else %}
     <div class="controls">
         <a href="{{ url_for('cup_session_complete', cup_id=cup.id) }}" class="btn btn-primary">Enter Scores</a>
+    </div>
+    {% endif %}
+
+    {% if cup.bets %}
+    <!-- Bets entered when the cup started. Read-only here (the completion form
+         edits them). Placed after the race controls so a long entry can never
+         push the wheel or the action buttons down the page. -->
+    <div class="card cup-bets" id="cup-bets">
+        <div class="section-heading">Bets</div>
+        <p class="cup-bets-text">{{ cup.bets }}</p>
     </div>
     {% endif %}
 
