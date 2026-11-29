@@ -23,15 +23,12 @@ def _start_session(page, base_url):
 
 
 def _spin_and_confirm(page, base_url):
-    """Spin the wheel and confirm the race via Next Race button."""
+    """Spin the wheel and record the race with Next Race (no confirmation)."""
     page.click("#spin-btn")
     # Wait for spin to complete (wheel label becomes visible)
     page.locator("#wheel-label.visible").wait_for(timeout=10000)
-    # Click Next Race or Complete Cup
-    btn = page.locator("#next-race-btn, #complete-btn").first
-    btn.click()
-    # Confirm in modal
-    page.locator("#next-race-confirm-btn").click()
+    # Click Next Race or Complete Cup: it posts straight away.
+    page.locator("#next-race-btn, #complete-btn").first.click()
 
 
 # --- Index page ---
@@ -100,7 +97,7 @@ def test_spin_button_works(page, base_url):
 def test_spin_then_next_race(page, base_url):
     _start_session(page, base_url)
     _spin_and_confirm(page, base_url)
-    # After confirming, the JS reloads the page to race 2. Wait explicitly for
+    # After Next Race, the JS reloads the page to race 2. Wait explicitly for
     # the race-2 heading instead of a timing-sensitive networkidle wait (which
     # flakes when the reload's network settles before/after the poll).
     page.locator("text=Race 2 of 4").wait_for(timeout=10000)
@@ -114,12 +111,11 @@ def test_full_session_flow(page, base_url):
     for i in range(4):
         page.click("#spin-btn")
         page.locator("#wheel-label.visible").wait_for(timeout=10000)
-        btn = page.locator("#next-race-btn, #complete-btn").first
-        btn.click()
-        page.locator("#next-race-confirm-btn").click()
+        page.locator("#next-race-btn, #complete-btn").first.click()
         if i < 3:
-            # Races 1-3: page reloads
-            page.wait_for_load_state("networkidle")
+            # Races 1-3: page reloads. Anchor on the next race's heading, which
+            # only the reloaded page has.
+            page.locator(f"text=Race {i + 2} of 4").wait_for(timeout=10000)
         else:
             # Race 4: redirects to complete page
             page.wait_for_url("**/complete", timeout=10000)
@@ -148,7 +144,6 @@ def _play_to_completion(page):
         page.click("#spin-btn")
         page.locator("#wheel-label.visible").wait_for(timeout=10000)
         page.locator("#next-race-btn, #complete-btn").first.click()
-        page.locator("#next-race-confirm-btn").click()
         if i < 3:
             page.locator(f"text=Race {i + 2} of 4").wait_for(timeout=10000)
         else:
@@ -333,16 +328,3 @@ def test_half_veto_flow(page, base_url):
     assert msg in ["So skipped", "Veto failed. Course stands."]
     page.click("#coin-ok-btn")
 
-
-def test_confirm_button_is_re_enabled_when_the_page_is_shown_again(page, base_url):
-    """Back/forward cache and Firefox's form-state restore can bring the race
-    page back with Confirm still disabled from an in-flight submit (#97).
-    The page re-enables it on pageshow."""
-    _start_session(page, base_url)
-    confirm = page.locator("#next-race-confirm-btn")
-    page.evaluate("document.getElementById('next-race-confirm-btn').disabled = true")
-    assert confirm.is_disabled()
-
-    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
-
-    assert confirm.is_enabled()

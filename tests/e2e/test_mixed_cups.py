@@ -57,9 +57,9 @@ def _slice_count(page):
 
 
 def _play_one_race(page, next_race=None):
-    """Spin, confirm, and wait for the RELOADED page.
+    """Spin, tap Next Race, and wait for the RELOADED page.
 
-    The confirm handler calls window.location.reload() after its fetch resolves,
+    The Next Race handler calls window.location.reload() after its fetch resolves,
     so wait_for_load_state("networkidle") can settle on the OLD document and
     hand back a stale DOM (same trap noted in test_cup_session.py). Anchor on
     something only the new page has instead: the next race heading, or the
@@ -67,7 +67,6 @@ def _play_one_race(page, next_race=None):
     page.click("#spin-btn")
     page.locator("#wheel-label.visible").wait_for(timeout=15000)
     page.locator("#next-race-btn, #complete-btn").first.click()
-    page.locator("#next-race-confirm-btn").click()
     if next_race is None:
         page.wait_for_url("**/complete", timeout=15000)
     else:
@@ -494,7 +493,6 @@ def test_stale_manual_override_recovers_instead_of_dead_ending(page, base_url):
     page.select_option("#manual-override", "0")
     page.locator("#wheel-label.visible").wait_for(timeout=15000)
     page.locator("#next-race-btn, #complete-btn").first.click()
-    page.locator("#next-race-confirm-btn").click()
 
     # The page recovers onto race 3 with the OTHER console's wheel. "Race 3 of
     # 4" only exists on the post-reload document (this page said "Race 2"), so
@@ -529,19 +527,20 @@ def test_next_race_non_json_response_recovers(page, base_url):
     page.click("#spin-btn")
     page.locator("#wheel-label.visible").wait_for(timeout=15000)
     page.locator("#next-race-btn, #complete-btn").first.click()
-    page.locator("#next-race-confirm-btn").click()
 
-    # The page reloads and re-syncs rather than hanging on a dead confirm modal.
+    # The page reloads and re-syncs rather than sitting on a dead Next Race.
     #
     # These MUST be auto-retrying expect() assertions, not bare asserts. The
     # reload is triggered by the page's own .catch(), so there is nothing to
-    # wait_for beforehand — and #spin-btn exists (disabled, because the spin
-    # click disabled it) on the PRE-reload document too, so waiting for it to
+    # wait_for beforehand — and #spin-btn exists (hidden and disabled, because
+    # a course landed) on the PRE-reload document too, so waiting for it to
     # be "visible" returns instantly against the old page and the assertions
     # race the navigation. to_be_enabled() retries until the fresh page lands,
     # which is also the exact state the fix produces.
     expect(page.locator("#spin-btn")).to_be_enabled(timeout=15000)
-    expect(page.locator("#next-race-modal.active")).to_have_count(0)
+    # ...and the fresh page is back in the Spin state.
+    expect(page.locator("#spin-btn")).to_be_visible()
+    expect(page.locator("#next-race-btn")).to_be_hidden()
 
 
 def test_a_half_filled_row_is_caught_before_the_form_is_lost(page, base_url):

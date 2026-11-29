@@ -84,8 +84,6 @@ def test_spin_with_skip_anim_shows_result_instantly(page, base_url):
     # result through to the next race exactly like an animated spin.
     assert page.locator("#half-veto-btn").is_enabled()
     page.click("#next-race-btn")
-    page.locator("#next-race-modal.active").wait_for(timeout=2000)
-    page.click("#next-race-confirm-btn")
     page.locator(".page-subtitle", has_text="Race 2").wait_for(timeout=10000)
 
     assert errors == []

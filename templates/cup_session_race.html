@@ -97,7 +97,48 @@
     /* Controls */
     .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
     .controls .btn:disabled { opacity: 0.4; cursor: default; }
-    .controls select { font-size: 0.9rem; }
+    /* Secondary controls: every one is a full 44px tap target. */
+    .race-secondary .btn-sm { min-height: 44px; min-width: 44px; }
+
+    /* Primary actions: one big Spin until a course lands, then Half Veto +
+       Next Race side by side, 50/50. The JS toggles `hidden`, which .btn's
+       display would otherwise override. */
+    .race-actions { margin-bottom: var(--space-4); }
+    .race-actions-buttons {
+        display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+    }
+    .race-actions [hidden] { display: none; }
+    /* The landed course, right above Half Veto / Next Race: with no
+       confirmation step this is what says what Next Race will record, and
+       on a phone the wheel and its label can be below the fold. A long name
+       wraps (anywhere, if it must) rather than widening the bar. */
+    .race-landed {
+        margin: 0 0 var(--space-2); text-align: center;
+        font-size: 1.05rem; font-weight: 600; color: var(--color-text);
+        min-width: 0; overflow-wrap: anywhere;
+    }
+    .race-landed-tag { color: var(--color-muted); font-weight: 400; }
+    /* white-space: normal so "Complete Cup" wraps rather than overflowing
+       its half at 320px under a wide font. */
+    .race-action {
+        width: 100%; min-height: 64px; padding: var(--space-2) var(--space-3);
+        font-size: 1.25rem; white-space: normal; border-radius: var(--radius-lg);
+    }
+    .race-action:disabled { opacity: 0.4; cursor: default; }
+    /* Phone: a bar stuck to the bottom of the viewport, under the thumb
+       without scrolling past the wheel, which scrolls under it. Sticky (not
+       fixed) so it settles back into place at the end of the page and never
+       covers the controls below it. Full-bleed over .page's side padding. */
+    @media (max-width: 600px) {
+        .race-actions {
+            position: sticky; bottom: 0; z-index: 20;
+            margin-left: calc(-1 * var(--space-4)); margin-right: calc(-1 * var(--space-4));
+            padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+            background: var(--color-bg);
+            border-top: 1px solid var(--color-border);
+        }
+    }
 
     /* Modal */
     .modal-overlay {
@@ -105,10 +146,16 @@
         z-index: 100; align-items: center; justify-content: center;
     }
     .modal-overlay.active { display: flex; }
+    /* Capped at the viewport (dvh where supported, vh otherwise) and
+       scrolling inside, so a tall modal (six players' half-veto rows on a
+       landscape phone) never pushes rows off the top of the screen. */
     .modal {
         background: var(--color-surface); border-radius: var(--radius-lg);
         padding: var(--space-5); max-width: 320px; width: 90%;
         text-align: center; box-shadow: var(--shadow-md);
+        max-height: calc(100vh - 2 * var(--space-4));
+        max-height: calc(100dvh - 2 * var(--space-4));
+        overflow-y: auto; overscroll-behavior: contain;
     }
     .modal h3 { margin-bottom: var(--space-3); }
     .modal p { margin-bottom: var(--space-4); color: var(--color-muted); }
@@ -291,12 +338,27 @@
     </div>
     <div class="wheel-label" id="wheel-label"></div>
 
-    <!-- Controls -->
-    <div class="controls">
-        <button id="spin-btn" class="btn btn-primary">Spin</button>
-        <button id="half-veto-btn" class="btn btn-secondary" disabled>Half Veto</button>
-        <button id="voto-btn" class="btn btn-secondary" disabled>Voto</button>
-        <select id="manual-override">
+    <!-- Primary actions. Before a course lands: Spin only. Once one lands:
+         Half Veto + Next Race (Complete Cup on the last race). -->
+    <div class="race-actions" id="race-actions">
+        <p class="race-landed" id="race-landed" aria-live="polite" hidden><span class="race-landed-tag">Course:</span> <span id="race-landed-name"></span></p>
+        <div class="race-actions-buttons">
+            <button id="spin-btn" class="btn btn-primary race-action">Spin</button>
+            <button id="half-veto-btn" class="btn btn-secondary race-action" hidden disabled>Half Veto</button>
+            {% if current_race < max_races %}
+            <button id="next-race-btn" class="btn btn-primary race-action" hidden disabled>Next Race</button>
+            {% else %}
+            <button id="complete-btn" class="btn btn-primary race-action" hidden disabled>Complete Cup</button>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Secondary controls -->
+    <div class="controls race-secondary">
+        <button id="voto-btn" class="btn btn-ghost" disabled>Voto</button>
+        <button id="mute-btn" class="btn btn-ghost btn-sm" aria-label="Toggle sound" aria-pressed="false">🔊</button>
+        <button id="skip-anim-btn" class="btn btn-ghost btn-sm" aria-label="Toggle skip animations" aria-pressed="false">🎬</button>
+        <select id="manual-override" aria-label="Manual override">
             <option value="">Manual override...</option>
             {# Only courses not yet played on this console (#97): the same
                per-console filter as the wheel, so the override can't offer
@@ -307,15 +369,6 @@
             {% endif %}
             {% endfor %}
         </select>
-        <button id="mute-btn" class="btn btn-ghost btn-sm" aria-label="Toggle sound" aria-pressed="false">🔊</button>
-        <button id="skip-anim-btn" class="btn btn-ghost btn-sm" aria-label="Toggle skip animations" aria-pressed="false">🎬</button>
-    </div>
-    <div class="controls">
-        {% if current_race < max_races %}
-        <button id="next-race-btn" class="btn btn-primary" disabled>Next Race</button>
-        {% else %}
-        <button id="complete-btn" class="btn btn-primary" disabled>Complete Cup</button>
-        {% endif %}
     </div>
     {% else %}
     <div class="controls">
@@ -363,18 +416,6 @@
             <div class="modal-buttons">
                 <button class="btn btn-secondary" onclick="closeModal('voto-modal')">Cancel</button>
                 <button class="btn btn-primary" id="voto-confirm-btn">Use Voto</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Next Race Confirmation Modal -->
-    <div class="modal-overlay" id="next-race-modal">
-        <div class="modal">
-            <h3 id="next-race-title">Next Race</h3>
-            <p id="next-race-message"></p>
-            <div class="modal-buttons">
-                <button class="btn btn-secondary" onclick="closeModal('next-race-modal')">Cancel</button>
-                <button class="btn btn-primary" id="next-race-confirm-btn">Confirm</button>
             </div>
         </div>
     </div>
@@ -630,14 +671,21 @@
 
         // --- Modal helpers ---
         function openModal(id) { document.getElementById(id).classList.add("active"); }
-        function closeModal(id) { document.getElementById(id).classList.remove("active"); }
+        // Closing a modal re-arms Next Race's short ignore window: on a small
+        // phone a modal's buttons can sit over Next Race, and the second tap
+        // of a double tap on Cancel/OK would otherwise record the race.
+        function closeModal(id) {
+            document.getElementById(id).classList.remove("active");
+            armNextRaceGrace();
+        }
 
-        // Shared finalization for a landed course: show the result label and
-        // unlock the veto / next-race controls. Both the animated spin and
-        // the instant skip-animations path end here.
+        // Shared finalization for a landed course: show the result label,
+        // swap Spin for Half Veto + Next Race and unlock them. Both the
+        // animated spin and the instant skip-animations path end here.
         function finalizeSpinResult() {
             document.getElementById("wheel-label").textContent = currentLabel();
             document.getElementById("wheel-label").classList.add("visible");
+            showLandedState();
             enableVetoControls();
             enableNextRace();
         }
@@ -674,6 +722,12 @@
                         currentMap = data.map;
                         currentIndex = data.index;
                         landOnIndex(data.index);
+                    }).catch(function () {
+                        // A non-JSON response (a 500 HTML page) or a dropped
+                        // connection rejects r.json(). Without this Spin would
+                        // stay disabled for good.
+                        spinBtn.disabled = false;
+                        alert("Spin failed. Check the connection and try again.");
                     });
             });
         }
@@ -695,9 +749,76 @@
             if (voBtn) voBtn.disabled = true;
         }
 
+        // Next Race, or Complete Cup on the last race: the same action.
+        var nextRaceBtn = document.getElementById("next-race-btn");
+        var completeBtn = document.getElementById("complete-btn");
+        var actionBtn = nextRaceBtn || completeBtn;
+
+        // Next Race ignores taps for a moment after it appears or a modal
+        // closes over it. In instant mode a course lands as soon as /spin
+        // answers and Next Race takes Spin's place under the finger, so the
+        // second tap of a double tap on Spin would otherwise record the race.
+        var LANDED_GRACE_MS = 600;
+        var landedAt = 0;
+        var graceTimer = null;
+        // A voto, half veto or next-race request is waiting on the server:
+        // Next Race stays locked until it answers.
+        var requestInFlight = false;
+
+        // Restart the ignore window (after a landing, or a modal closing).
+        // enableNextRace re-checks nextRaceReady when it runs out, so this
+        // never enables a button that should stay locked.
+        function armNextRaceGrace() {
+            landedAt = Date.now();
+            if (actionBtn && !actionBtn.hidden) enableNextRace();
+        }
+
+        function nextRaceReady() {
+            return !!currentMap && !isSpinning && !requestInFlight &&
+                Date.now() - landedAt >= LANDED_GRACE_MS;
+        }
+
+        // Enables Next Race when it is safe to, or as soon as the landing
+        // grace period runs out. Never enables it mid-request or unlanded.
         function enableNextRace() {
-            var btn = document.getElementById("next-race-btn") || document.getElementById("complete-btn");
-            if (btn) btn.disabled = false;
+            if (!actionBtn) return;
+            var wait = landedAt + LANDED_GRACE_MS - Date.now();
+            if (wait > 0) {
+                actionBtn.disabled = true;
+                clearTimeout(graceTimer);
+                graceTimer = setTimeout(enableNextRace, wait);
+                return;
+            }
+            actionBtn.disabled = !nextRaceReady();
+        }
+
+        function disableNextRace() {
+            if (actionBtn) actionBtn.disabled = true;
+        }
+
+        // The primary action area has two states. Spin state: one big Spin
+        // button, Half Veto, Next Race and the course name hidden; it is also
+        // the state while the wheel turns, with Spin disabled. Landed state:
+        // Spin hidden, the landed course named above Half Veto + Next Race.
+        var landedLine = document.getElementById("race-landed");
+        function showSpinState() {
+            if (landedLine) landedLine.hidden = true;
+            if (spinBtn) spinBtn.hidden = false;
+            var hvBtn = document.getElementById("half-veto-btn");
+            if (hvBtn) hvBtn.hidden = true;
+            if (actionBtn) actionBtn.hidden = true;
+        }
+
+        function showLandedState() {
+            landedAt = Date.now();
+            if (landedLine) {
+                document.getElementById("race-landed-name").textContent = currentLabel();
+                landedLine.hidden = false;
+            }
+            if (spinBtn) spinBtn.hidden = true;
+            var hvBtn = document.getElementById("half-veto-btn");
+            if (hvBtn) hvBtn.hidden = false;
+            if (actionBtn) actionBtn.hidden = false;
         }
 
         function resetForRespin() {
@@ -705,8 +826,8 @@
             currentIndex = null;
             document.getElementById("wheel-label").classList.remove("visible");
             disableVetoControls();
-            var btn = document.getElementById("next-race-btn") || document.getElementById("complete-btn");
-            if (btn) btn.disabled = true;
+            disableNextRace();
+            showSpinState();
             if (spinBtn) spinBtn.disabled = false;
         }
 
@@ -752,13 +873,21 @@
                 closeModal("half-veto-modal");
                 var playerId = li.dataset.playerId;
                 var body = playerId ? { player_id: parseInt(playerId, 10) } : {};
+                // Next Race is locked until the server answers.
+                requestInFlight = true;
+                disableNextRace();
                 fetch("/cup-session/" + CUP_ID + "/half-veto", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body),
                 }).then(function(r) { return r.json(); })
                   .then(function(data) {
-                    if (data.error) { alert(data.error); return; }
+                    requestInFlight = false;
+                    if (data.error) { alert(data.error); enableNextRace(); return; }
+                    // A failed flip leaves the course standing; a successful
+                    // one skips it, so Next Race stays locked until OK resets
+                    // the page for a respin.
+                    if (!data.success) enableNextRace();
                     // Update remaining count in dashboard
                     if (playerId) {
                         var countEl = document.querySelector('.hv-count[data-player-id="' + playerId + '"]');
@@ -828,6 +957,10 @@
                         closeModal("coin-modal");
                         if (data.success) resetForRespin();
                     };
+                }).catch(function () {
+                    requestInFlight = false;
+                    enableNextRace();
+                    alert("Half veto failed. Check the connection and try again.");
                 });
             });
         });
@@ -847,12 +980,20 @@
         if (votoConfirmBtn) {
             votoConfirmBtn.addEventListener("click", function() {
                 closeModal("voto-modal");
+                // Next Race is locked until the server answers.
+                requestInFlight = true;
+                disableNextRace();
                 fetch("/cup-session/" + CUP_ID + "/voto", { method: "POST" })
                     .then(function(r) { return r.json(); })
                     .then(function(data) {
-                        if (data.error) { alert(data.error); return; }
+                        requestInFlight = false;
+                        if (data.error) { alert(data.error); enableNextRace(); return; }
                         document.getElementById("voto-remaining").textContent = data.remaining;
                         resetForRespin();
+                    }).catch(function () {
+                        requestInFlight = false;
+                        enableNextRace();
+                        alert("Voto failed. Check the connection and try again.");
                     });
             });
         }
@@ -865,6 +1006,13 @@
                 var idx = parseInt(manualSelect.value, 10);
                 currentMap = COURSES[idx];
                 currentIndex = idx;
+                // Same in-flight state as a spin: the turning wheel shows a
+                // disabled Spin, nothing else to press or read until it lands
+                // (the previous course's label would be stale).
+                document.getElementById("wheel-label").classList.remove("visible");
+                disableVetoControls();
+                disableNextRace();
+                showSpinState();
                 spinBtn.disabled = true;
                 landOnIndex(idx);
                 manualSelect.value = "";
@@ -872,36 +1020,27 @@
         }
 
         // --- Next Race / Complete Cup ---
-        var nextRaceBtn = document.getElementById("next-race-btn");
-        var completeBtn = document.getElementById("complete-btn");
-        var actionBtn = nextRaceBtn || completeBtn;
-
+        // No confirmation: a tap records the landed course and moves on
+        // (Complete Cup records the last race and goes to score entry).
         if (actionBtn) {
-            actionBtn.addEventListener("click", function() {
-                if (!currentMap) return;
-                var isComplete = !!completeBtn;
-                var title = isComplete ? "Complete Cup" : "Next Race";
-                document.getElementById("next-race-title").textContent = title;
-                document.getElementById("next-race-message").textContent =
-                    "Are you sure? Did you just play " + currentLabel() + "?";
-                openModal("next-race-modal");
-            });
-        }
-
-        var nrConfirmBtn = document.getElementById("next-race-confirm-btn");
-        if (nrConfirmBtn) {
             // A page restored from the back/forward cache (or Firefox's
-            // form-state restore) can come back with Confirm still disabled
-            // from the submit that navigated away. Every show starts fresh.
+            // form-state restore) can come back with the buttons still
+            // disabled from the POST that navigated away. Every show starts
+            // fresh.
             window.addEventListener("pageshow", function() {
-                nrConfirmBtn.disabled = false;
+                requestInFlight = false;
+                if (!currentMap || isSpinning) return;
+                enableVetoControls();
+                enableNextRace();
             });
-            nrConfirmBtn.addEventListener("click", function() {
-                // One POST per confirm (#97): a double-click used to fire two
-                // and could record the same course twice.
-                if (nrConfirmBtn.disabled) return;
-                nrConfirmBtn.disabled = true;
-                closeModal("next-race-modal");
+            actionBtn.addEventListener("click", function() {
+                // One POST per tap (#97): a double tap used to fire two and
+                // could record the same course twice. Half Veto locks too, so
+                // nothing else fires while the page is about to move on.
+                if (actionBtn.disabled || !nextRaceReady()) return;
+                requestInFlight = true;
+                disableNextRace();
+                disableVetoControls();
                 fetch("/cup-session/" + CUP_ID + "/next-race", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -916,7 +1055,9 @@
                         // correctly rejects the off-half course, and without a
                         // reload the page would sit here failing forever.
                         // Reloading re-renders the correct console's wheel.
-                        nrConfirmBtn.disabled = false;
+                        requestInFlight = false;
+                        enableVetoControls();
+                        enableNextRace();
                         alert(data.error);
                         window.location.reload();
                         return;
@@ -935,7 +1076,9 @@
                     // dead-end the error-response reload above removes, via a
                     // different failure path. Reload so the page re-syncs with
                     // whatever the server actually recorded.
-                    nrConfirmBtn.disabled = false;
+                    requestInFlight = false;
+                    enableVetoControls();
+                    enableNextRace();
                     window.location.reload();
                 });
             });
