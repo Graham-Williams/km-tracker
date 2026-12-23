@@ -501,6 +501,37 @@ def test_the_script_shows_a_typed_score_next_to_the_rows_points(client, monkeypa
     assert (bob["final_points"], bob["saved_score"]) == (50, 50)
 
 
+def test_the_script_lists_a_guess_that_was_typed_over(client, monkeypatch, capsys):
+    """Everyone was filled and nobody has a row: only the scores tell."""
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    right_cup = _start(client)
+    right = _read(client, monkeypatch, *ROWS, cup_id=right_cup)["read_id"]
+    _save(client, right_cup, [], scores=(60, 50))
+    wrong_cup = _start(client)
+    wrong = _read(client, monkeypatch, *ROWS, cup_id=wrong_cup)["read_id"]
+    _save(client, wrong_cup, [_entry(2, wrong, 1, guess=1)], scores=(44, 50))
+    assert _script() == 0
+    listed = capsys.readouterr().out
+    assert f"#{wrong} " in listed and f"#{right} " not in listed
+    assert "corrected Alice: Funky Kong -> typed, photo 60, saved 44" in listed
+    assert "Bob" not in listed
+
+
+def test_the_script_holds_a_typed_over_guess_against_its_own_half(client, monkeypatch, capsys):
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    cup_id, reads = _mixed_with_reads(client, monkeypatch)
+    # The Wii halves are as read; only the total differs from the read's points.
+    _save(client, cup_id, [], scores=(80, 80), blocks=[(60, 20), (50, 30)])
+    assert _script() == 0
+    assert f"#{reads[1]} " not in capsys.readouterr().out
+    conn = get_connection()
+    conn.execute("UPDATE scores SET block1_score = 41 WHERE player_id = 1")
+    conn.commit()
+    conn.close()
+    assert _script() == 0
+    assert "Alice: Funky Kong -> typed, photo 60, saved 41" in capsys.readouterr().out
+
+
 def test_the_script_compares_each_half_of_a_mixed_cup(client, monkeypatch, capsys):
     cup_id, reads = _mixed_with_reads(client, monkeypatch)
     _save(client, cup_id, [

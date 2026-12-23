@@ -5,7 +5,7 @@
 saving the cup records which row each player ended up with (photo_matches). By
 default this lists the reads worth a look: the matcher left someone blank for a
 reason other than having no recent character, the model call failed, or a person
-changed what the page had pre-selected or the score of the row they picked. This
+changed what the page had pre-selected or the score that came with it. This
 script is read-only.
 
 Usage:
@@ -49,6 +49,18 @@ SAVED_SCORE_SQL = (
 MATCHES_WITH_SCORES_SQL = (
     "FROM photo_matches m LEFT JOIN scores s "
     "ON s.cup_id = m.cup_id AND s.player_id = m.player_id"
+)
+
+
+# Reads where the matcher's own guess for somebody isn't the score they were
+# saved with. Typing over a guess leaves no photo_matches row, so this is the
+# only trace of it.
+GUESS_NOT_SAVED_SQL = (
+    "SELECT f.id FROM photo_match_failures f, json_each(f.matched_json) g "
+    "JOIN scores s ON s.cup_id = f.cup_id AND s.player_id = CAST(g.key AS INTEGER) "
+    "WHERE json_extract(g.value, '$.points') <> "
+    "CASE WHEN f.block = 1 THEN s.block1_score "
+    "WHEN f.block = 2 OR f.partial_half THEN s.block2_score ELSE s.score END"
 )
 
 
@@ -118,6 +130,21 @@ def _match_summary(match):
     return summary
 
 
+def _typed_over(conn, row, matched_ids):
+    """'Name: guess, photo 60, saved 50' for each player the matcher filled who
+    was saved with another score and no row."""
+    finals = final_scores(conn, row, _loads(row["players_json"]))
+    guesses = _loads(row["matched_json"]) or {}
+    return [
+        f"{p['name']}: {guesses[str(p['player_id'])]['character']} -> typed, "
+        f"photo {p['matcher_points']}, saved {p['final']}"
+        for p in (finals["players"] if finals else [])
+        if p["player_id"] not in matched_ids
+        and None not in (p["matcher_points"], p["final"])
+        and p["matcher_points"] != p["final"]
+    ]
+
+
 def _score_differs(match):
     return match["saved_score"] not in (None, match["final_points"])
 
@@ -139,7 +166,10 @@ def _blank_players(row):
 def list_reads(conn, limit, include_routine=False):
     where = ""
     if not include_routine:
-        where = "WHERE outcome IN ('unmatched', 'extraction_error') "
+        where = (
+            "WHERE outcome IN ('unmatched', 'extraction_error') "
+            f"OR id IN ({GUESS_NOT_SAVED_SQL}) "
+        )
         if _has_matches_table(conn):
             where += (
                 f"OR id IN (SELECT m.read_id {MATCHES_WITH_SCORES_SQL} "
@@ -147,7 +177,7 @@ def list_reads(conn, limit, include_routine=False):
             )
     rows = conn.execute(
         "SELECT id, created_at, cup_id, block, outcome, players_json, raw_rows_json, "
-        "unmatched_json, ambiguous_json, error_text FROM photo_match_failures "
+        "partial_half, matched_json, unmatched_json, ambiguous_json, error_text FROM photo_match_failures "
         f"{where}ORDER BY id DESC LIMIT ?",
         (limit,),
     ).fetchall()
@@ -161,9 +191,11 @@ def list_reads(conn, limit, include_routine=False):
             else _blank_players(row)
         ]
         matches = confirmed_matches(conn, row)
-        corrected = [m for m in matches if m["corrected"] or _score_differs(m)]
+        corrected = [
+            _match_summary(m) for m in matches if m["corrected"] or _score_differs(m)
+        ] + _typed_over(conn, row, {m["player_id"] for m in matches})
         if corrected:
-            details.append("corrected " + ", ".join(map(_match_summary, corrected)))
+            details.append("corrected " + ", ".join(corrected))
         elif matches:
             details.append("no corrections")
         detail = "; ".join(d for d in details if d)
