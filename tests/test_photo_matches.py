@@ -532,6 +532,77 @@ def test_the_script_holds_a_typed_over_guess_against_its_own_half(client, monkey
     assert "Alice: Funky Kong -> typed, photo 60, saved 41" in capsys.readouterr().out
 
 
+def _typed_over_json(read_id):
+    conn = get_connection()
+    value = conn.execute(
+        "SELECT typed_over_json FROM photo_match_failures WHERE id = ?", (read_id,)
+    ).fetchone()[0]
+    conn.close()
+    return value and json.loads(value)
+
+
+def test_a_typed_over_page_guess_is_noted_but_is_no_match(client, monkeypatch, capsys):
+    """Only the page guesses by elimination, so the matcher's log can't tell."""
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
+    cup_id = _start(client)
+    read_id = _read(client, monkeypatch, *ROWS, cup_id=cup_id)["read_id"]
+    _save(client, cup_id, [
+        _entry(2, read_id, None, guess=1, reason="last_one_left"),
+        # Somebody else may well be on that very row.
+        _entry(1, read_id, 1, guess=0, reason="likely_character"),
+    ], scores=(50, 33))
+    assert _typed_over_json(read_id) == {"2": {
+        "row_index": 1, "character": "Toad", "points": 50, "reason": "last_one_left"}}
+    assert [(m["player_id"], m["row_index"]) for m in _matches()] == [(1, 1)]
+    assert _likely(2)["character"] is None
+    assert _script() == 0
+    assert "Bob: Toad -> typed, photo 50, saved 33" in capsys.readouterr().out
+    assert _script("--show", str(read_id)) == 0
+    assert json.loads(capsys.readouterr().out)["typed_over"]["2"]["character"] == "Toad"
+
+
+@pytest.mark.parametrize("change", [
+    {"player_id": 99}, {"read_id": 99}, {"preselected_row_index": 40},
+    {"preselected_row_index": None}, {"preselected_row_index": "1"}, {"block": 1},
+])
+def test_a_forged_typed_over_guess_is_ignored(client, monkeypatch, change):
+    cup_id = _start(client)
+    read_id = _read(client, monkeypatch, *ROWS, cup_id=cup_id)["read_id"]
+    _save(client, cup_id, [{**_entry(2, read_id, None, guess=1), **change},
+                           _entry(1, read_id, 0)])
+    assert _typed_over_json(read_id) is None
+    assert [m["player_id"] for m in _matches()] == [1]
+
+
+def test_the_script_says_which_read_replaced_an_earlier_one(client, monkeypatch, capsys):
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    cup_id = _start(client)
+    first = _read(client, monkeypatch, ("Funky Kong", 40, True), ("Toad", 30, True),
+                  cup_id=cup_id)["read_id"]
+    second = _read(client, monkeypatch, *ROWS, cup_id=cup_id)["read_id"]
+    _save(client, cup_id, [_entry(1, second, 0, guess=0), _entry(2, second, 1, guess=1)])
+    assert _script() == 0
+    listed = capsys.readouterr().out
+    assert f"replaced by read #{second}" in listed and "typed" not in listed
+    assert f"#{second} " not in listed.replace(f"read #{second}", "")
+    assert first != second
+
+
+def test_the_read_a_cup_was_saved_from_is_not_called_replaced(client, monkeypatch, capsys):
+    """A second read nobody waited for, and one of the other block."""
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    cup_id = _start(client)
+    used = _read(client, monkeypatch, *ROWS, cup_id=cup_id)["read_id"]
+    _read(client, monkeypatch, *ROWS, cup_id=cup_id)
+    _save(client, cup_id, [_entry(1, used, 1, guess=0)], scores=(50, 60))
+    mixed, reads = _mixed_with_reads(client, monkeypatch)
+    _save(client, mixed, [], scores=(80, 80), blocks=[(41, 39), (50, 30)])
+    assert _script("--all") == 0
+    lines = {l.split()[0]: l for l in capsys.readouterr().out.splitlines()}
+    assert "corrected Alice" in lines[f"#{used}"] and "replaced" not in lines[f"#{used}"]
+    assert "replaced" not in lines[f"#{reads[1]}"]
+
+
 def test_the_script_compares_each_half_of_a_mixed_cup(client, monkeypatch, capsys):
     cup_id, reads = _mixed_with_reads(client, monkeypatch)
     _save(client, cup_id, [

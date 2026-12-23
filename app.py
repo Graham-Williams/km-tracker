@@ -971,7 +971,15 @@ def get_in_progress_cup():
 @app.route("/")
 def index():
     in_progress = get_in_progress_cup()
-    return render_template("index.html", in_progress_cup=in_progress)
+    conn = get_connection()
+    cancelled = conn.execute(
+        "SELECT id FROM cups WHERE status = 'cancelled' ORDER BY id DESC LIMIT 20"
+    ).fetchall()
+    conn.close()
+    return render_template(
+        "index.html", in_progress_cup=in_progress,
+        cancelled_cup_ids=[r["id"] for r in cancelled],
+    )
 
 
 MAX_PLAYER_NAME_LENGTH = 30
@@ -4187,7 +4195,8 @@ def photo_read_outcome(diagnostics):
 # --- Confirmed photo matches (photo_matches) ----------------------------------
 # What people settled on at the end of a cup: which scoreboard row was whose.
 # It feeds the next cup's guesses (likely_characters) and, next to the read log,
-# shows where the guess was wrong.
+# shows where the guess was wrong. A guess somebody typed over belongs to nobody,
+# so it is no match: it is noted on the read itself (typed_over_json).
 
 # Why the page pre-selected a row for a player, or why it didn't (the reasons
 # guessRows in static/js/cup_finish.js gives). Anything else is dropped.
@@ -4230,9 +4239,14 @@ def _insert_photo_matches(conn, cup, entries, player_ids):
     mixed = is_mixed_cup(cup)
     created_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     seen_players, seen_rows = set(), set()
+    typed_over = {}  # read id -> {player id: the guess}
     for entry in entries:
         player_id, read_id = entry.get("player_id"), entry.get("read_id")
         block, row_index = entry.get("block"), entry.get("row_index")
+        # No row, but a guess: the person typed another score over it.
+        no_row = row_index is None
+        if no_row:
+            row_index = entry.get("preselected_row_index")
         if not (_is_db_int(player_id) and _is_db_int(read_id) and _is_db_int(row_index)):
             continue
         if player_id not in player_ids:
@@ -4253,6 +4267,16 @@ def _insert_photo_matches(conn, cup, entries, player_ids):
         rows = json.loads(read["raw_rows_json"])
         if not 0 <= row_index < len(rows):
             continue
+        reason = entry.get("preselect_reason")
+        if not (isinstance(reason, str) and reason in PRESELECT_REASONS):
+            reason = None
+        row = rows[row_index]
+        if no_row:
+            typed_over.setdefault(read_id, {})[player_id] = {
+                "row_index": row_index, "character": row["character"],
+                "points": row["points"], "reason": reason,
+            }
+            continue
         # One row per player per screen, and one player per row.
         if (player_id, block) in seen_players or (read_id, row_index) in seen_rows:
             continue
@@ -4261,10 +4285,6 @@ def _insert_photo_matches(conn, cup, entries, player_ids):
         guess = entry.get("preselected_row_index")
         if not (_is_db_int(guess) and 0 <= guess < len(rows)):
             guess = None
-        reason = entry.get("preselect_reason")
-        if not (isinstance(reason, str) and reason in PRESELECT_REASONS):
-            reason = None
-        row = rows[row_index]
         try:
             conn.execute(
                 "INSERT INTO photo_matches (created_at, cup_id, player_id, edition, block, "
@@ -4279,6 +4299,11 @@ def _insert_photo_matches(conn, cup, entries, player_ids):
         except (OverflowError, UnicodeEncodeError):
             # A misread value SQLite can't hold. Only this player loses out.
             app.logger.warning("Skipped an unstorable photo match")
+    for read_id, guesses in typed_over.items():
+        conn.execute(
+            "UPDATE photo_match_failures SET typed_over_json = ? WHERE id = ?",
+            (json.dumps(guesses, sort_keys=True), read_id),
+        )
 
 
 def record_photo_matches(conn, cup, entries, player_ids):

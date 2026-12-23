@@ -161,5 +161,7 @@ CREATE TABLE IF NOT EXISTS photo_match_failures (
     image BLOB,                     -- the exact photo read: 'unmatched' and 'extraction_error' only, newest N
     mime_type TEXT NOT NULL,
     image_sha256 TEXT NOT NULL,     -- kept after `image` is NULLed, so the photo can still be
-    image_bytes INTEGER NOT NULL    -- matched against cup_photos / a backup
+    image_bytes INTEGER NOT NULL,   -- matched against cup_photos / a backup
+    typed_over_json TEXT            -- {player_id: {row_index, character, points, reason}}: the page's guesses that
+                                    -- somebody typed another score over. Set when the cup is saved; NULL when none
 );

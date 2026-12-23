@@ -164,7 +164,6 @@
         var photoBusy = false;   // a photo is being shrunk or uploaded
         var photoRequest = null; // AbortController of the latest upload
         var reading = false;     // photos are being read
-        var cancelled = false;   // the cup is being cancelled: keep nothing
         var saving = false;
         var previews = {};       // console index -> data URL picked this visit
         var showAll = {};        // console index -> "See all characters" tapped
@@ -212,7 +211,6 @@
         // ---- Draft --------------------------------------------------------
 
         function store(key, value) {
-            if (cancelled) value = null;
             try {
                 if (value === null) sessionStorage.removeItem(key);
                 else sessionStorage.setItem(key, value);
@@ -706,8 +704,8 @@
         // A mixed cup's photos are saved one by one, straight away: two won't
         // fit in one request, and the server confirms each as it lands.
         // The server keeps the last one to arrive, and an earlier upload that
-        // was cut off may have arrived after this one: then send this again.
-        function upload(k, dataUrl, seq) {
+        // was cut off may have arrived after this one: then send this `again`.
+        function upload(k, dataUrl, seq, again) {
             var c = cfg.consoles[k], s = S.consoles[k], earlier = s.unanswered;
             setPhotoBusy(true, "Saving the " + c.label + " photo…");
             s.unanswered = true;
@@ -723,11 +721,16 @@
                     s.saved = true;
                     if (earlier) {
                         s.unanswered = false;
-                        return upload(k, dataUrl, seq);
+                        return upload(k, dataUrl, seq, true);
                     }
                     photoReady(k, dataUrl);
                 }).catch(function (e) {
                     if (seq !== photoSeq) return;
+                    if (again) {
+                        // The first copy is saved, so there is a photo to read.
+                        s.unanswered = true;
+                        return photoReady(k, dataUrl);
+                    }
                     setPhotoBusy(false);
                     photoError((e.message || "Couldn’t save the photo.").replace(/\.?$/, ".") +
                         " Try again, or skip and type the scores.");
@@ -1254,7 +1257,8 @@
                     if (cfg.mixed) {
                         row.querySelector('.block-score-input[data-block="' + block + '"]').value = scoreOf(m);
                     }
-                    if (m.row === null || !read || read.id === null) return;
+                    // No row but a released guess: only noted, as a wrong guess.
+                    if (!read || read.id === null || (m.row === null && m.released === null)) return;
                     matches.push({
                         player_id: p.id, block: block, read_id: read.id, row_index: m.row,
                         preselected_row_index: m.guess, preselect_reason: m.reason
@@ -1350,11 +1354,6 @@
             });
         });
         form.addEventListener("submit", onSubmit);
-        document.querySelector("#cancel-modal form").addEventListener("submit", function () {
-            cancelled = true;
-            store(draftKey, null);
-            store(photoKey, null);
-        });
         form.addEventListener("click", function (e) {
             if (!settling) return;
             e.preventDefault();

@@ -510,7 +510,23 @@ def test_init_db_adds_the_table_to_an_existing_db(tmp_path):
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(photo_match_failures)")]
     conn.close()
     assert "image_sha256" in cols and "players_json" in cols
-    assert set(app_module._PHOTO_MATCH_LOG_COLUMNS) | {"id"} == set(cols)
+    # typed_over_json is only known once the cup is saved.
+    assert set(app_module._PHOTO_MATCH_LOG_COLUMNS) | {"id", "typed_over_json"} == set(cols)
+
+
+def test_init_db_adds_typed_over_json_to_an_existing_log(client):
+    import db
+
+    conn = get_connection()
+    conn.execute("ALTER TABLE photo_match_failures DROP COLUMN typed_over_json")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    db.init_db()  # idempotent
+    conn = get_connection()
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(photo_match_failures)")]
+    conn.close()
+    assert cols.count("typed_over_json") == 1
 
 
 # --- the read script --------------------------------------------------------
@@ -623,6 +639,7 @@ def test_script_reads_rows_logged_before_likely_characters(client, monkeypatch, 
     conn = get_connection()
     conn.execute("UPDATE photo_match_failures SET players_json = ?", (json.dumps(old_players),))
     conn.execute("DROP TABLE photo_matches")
+    conn.execute("ALTER TABLE photo_match_failures DROP COLUMN typed_over_json")
     conn.commit()
     conn.close()
     assert _script() == 0
@@ -652,6 +669,9 @@ def _fake_client(monkeypatch, parse):
     class FakeClient:
         def __init__(self, *args, **kwargs):
             self.messages = FakeMessages()
+
+        def close(self):
+            pass
 
     monkeypatch.setattr(extraction.anthropic, "Anthropic", FakeClient)
 

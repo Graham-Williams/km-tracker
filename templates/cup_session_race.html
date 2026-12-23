@@ -505,9 +505,7 @@
             <p>This will cancel the entire cup session. This cannot be undone. Are you sure?</p>
             <div class="modal-buttons">
                 <button class="btn btn-secondary" onclick="closeModal('cancel-modal')">Keep Playing</button>
-                {# A finish page visited earlier may have left a draft; see cup_finish.js. #}
-                <form method="post" action="{{ url_for('cup_session_cancel', cup_id=cup.id) }}" style="display:inline"
-                      onsubmit="try { ['', '-photo'].forEach(function (s) { sessionStorage.removeItem('km-finish-{{ cup.id }}' + s); }); } catch (e) {}">
+                <form method="post" action="{{ url_for('cup_session_cancel', cup_id=cup.id) }}" style="display:inline">
                     <button type="submit" class="btn btn-danger danger">Cancel Cup</button>
                 </form>
             </div>

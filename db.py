@@ -103,11 +103,15 @@ def run_migrations(conn):
     if "block2_score" not in score_columns:
         conn.execute("ALTER TABLE scores ADD COLUMN block2_score INTEGER")
 
-    # photo_match_failures (the /extract-scores read log) and photo_matches need
-    # NO step here: they are whole new tables, and schema.sql's CREATE TABLE IF
-    # NOT EXISTS — which init_db always runs before this — creates them on an
-    # existing DB. Repeating their DDL here would only give the two copies a way
-    # to drift. When one gains a column, the ALTER goes here like the ones above.
+    # photo_match_failures (the /extract-scores read log) and photo_matches are
+    # created by schema.sql's CREATE TABLE IF NOT EXISTS, which init_db always
+    # runs before this. Repeating their DDL here would only give the two copies a
+    # way to drift; only a column added later needs a step.
+    read_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(photo_match_failures)")
+    }
+    if "typed_over_json" not in read_columns:
+        conn.execute("ALTER TABLE photo_match_failures ADD COLUMN typed_over_json TEXT")
 
 
 def init_db(db_path=None):

@@ -425,6 +425,26 @@ def test_a_typo_does_not_lose_a_right_guess(page, base_url, db, screens):
     assert _matches(db, cup_id)[0] == ("Alice", "Funky Kong", None, 0)
 
 
+def test_a_wrong_guess_by_elimination_is_noted_when_typed_over(page, base_url, db, screens):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, [{"name": "Alice", "wii": "Funky Kong"}, {"name": "Bob", "wii": "Toad"}, "Carol"])
+    _open(page, base_url, cup_id)
+    _snap(page)
+    for name in ("Alice", "Bob"):
+        _title(page, name)
+        _next(page)
+    _title(page, "Carol")
+    guessed = _picked(page)
+    assert guessed == "Daisy"
+    _type_score(page, "7")
+    _next(page)
+    save_cup(page)
+    assert [m[0] for m in _matches(db, cup_id)] == ["Alice", "Bob"]
+    (read,) = _query(db, "SELECT typed_over_json FROM photo_match_failures WHERE cup_id = ?", cup_id)
+    (noted,) = json.loads(read["typed_over_json"]).values()
+    assert (noted["character"], noted["reason"]) == ("Daisy", "last_one_left")
+
+
 def test_a_released_row_somebody_else_took_stays_theirs(page, base_url, db, screens):
     screens["wii"] = WII_SCREEN
     cup_id = _cup(db, TRIO)
@@ -953,6 +973,30 @@ def test_cancelling_a_cup_forgets_its_draft(page, base_url, db, where):
     assert page.evaluate("Object.keys(sessionStorage).filter(k => k.startsWith('km-finish'))") == []
 
 
+@pytest.mark.parametrize("where", ["complete", "race"])
+def test_a_cancel_that_fails_keeps_the_draft(page, base_url, db, where):
+    cup_id = _cup(db, ["Alice"])
+    _open(page, base_url, cup_id)
+    type_scores(page, 60)
+    if where == "race":
+        conn = get_connection(db)
+        conn.execute("DELETE FROM races WHERE cup_id = ? AND race_number = 4", (cup_id,))
+        conn.commit()
+        conn.close()
+        page.goto(f"{base_url}/cup-session/{cup_id}")
+    before = page.evaluate("Object.keys(sessionStorage).sort()")
+    assert f"km-finish-{cup_id}" in before
+    # The connection drops: the browser stays on the page it was on.
+    page.route("**/cancel", lambda route: route.fulfill(status=204))
+    page.evaluate("document.getElementById('cancel-modal').classList.add('active')")
+    page.click("#cancel-modal .btn-danger")
+    page.wait_for_timeout(300)
+    assert page.evaluate("Object.keys(sessionStorage).sort()") == before
+    # The home page of a cup still being played leaves it alone too.
+    page.goto(f"{base_url}/")
+    assert page.evaluate("Object.keys(sessionStorage).sort()") == before
+
+
 def test_cancel_cup_from_review(page, base_url, db):
     cup_id = _cup(db, ["Alice"])
     _open(page, base_url, cup_id)
@@ -1408,6 +1452,37 @@ def test_the_last_photo_taken_wins_over_one_that_lands_late(page, base_url, db, 
     page.click("#photo-skip-btn")
     _title(page, "Alice")
     assert _picked(page, 1) == "Yoshi"  # and it was read
+
+
+def test_a_failed_second_send_still_leaves_a_photo_to_read(page, base_url, db, screens):
+    """The first copy is saved; only the one that makes sure of it is lost."""
+    screens["mk8dx"] = MIXED_SCREENS["mk8dx"]
+    cup_id = _cup(db, [{"name": "Alice", "switch": "Yoshi"}], edition="mixed", first="wii")
+    posts = []
+
+    def handle(route):
+        if route.request.method != "POST":
+            return route.continue_()
+        posts.append(route)
+        if len(posts) == 1:
+            return None  # hangs until it is skipped
+        return route.continue_() if len(posts) == 2 else route.abort()
+
+    page.route("**/photo/2", handle)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    expect(page.locator("#photo-progress")).to_have_text("Saving the Switch photo…")
+    page.click("#photo-skip-btn")
+    _title(page, "And the Wii screen?")
+    page.click("#finish-back")
+    _title(page, "That’s the cup!")
+    page.set_input_files("#photo-pick", SHOT)
+    _title(page, "And the Wii screen?")
+    expect(page.locator("#photo-error")).to_be_hidden()
+    assert len(posts) == 3 and len(_stored(db, cup_id, 2)) == 1
+    page.click("#photo-skip-btn")
+    _title(page, "Alice")
+    assert _picked(page, 1) == "Yoshi"
 
 
 def test_an_ordinary_retake_is_uploaded_once(page, base_url, db):
