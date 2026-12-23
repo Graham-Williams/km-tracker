@@ -13,6 +13,8 @@ def type_scores(page, *scores):
             page.fill(f"#finish-score-{k}", str(half))
         page.click("#player-next")
     expect(page.locator("#review-title")).to_be_visible()
+    # Taps are ignored for a moment after a step change.
+    expect(page.locator("#save-cup-btn")).to_be_enabled()
 
 
 def save_cup(page):

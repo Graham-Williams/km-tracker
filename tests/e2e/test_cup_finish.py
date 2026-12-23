@@ -23,6 +23,9 @@ from tests.e2e.test_photo_attach import TINY_PNG, requires_in_process_server
 pytestmark = requires_in_process_server
 
 SHOT = {"name": "standings.png", "mimeType": "image/png", "buffer": TINY_PNG}
+OTHER_PNG = base64.b64decode(  # 1x1, another colour
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
 PHONE = {"width": 393, "height": 852}
 
 
@@ -282,7 +285,8 @@ def test_photo_to_saved_cup(page, base_url, db, screens):
 
     _title(page, "Look right?")
     assert _results(page) == [["T-2nd", "Alice", "54"], ["T-2nd", "Bob", "54"], ["3rd", "Carol", "48"]]
-    assert "saved with the cup" in page.locator("#review-photos").text_content()
+    # Nothing is saved yet on a pure cup, and the page doesn't claim it is.
+    assert "The photo will be saved with the cup." in page.locator("#review-photos").text_content()
     save_cup(page)
 
     assert page.locator(".flash", has_text="photo saved").is_visible()
@@ -353,6 +357,88 @@ def test_correcting_a_wrong_guess(page, base_url, db, screens):
     save_cup(page)
     assert _matches(db, cup_id) == [
         ("Alice", "Toad", None, 1), ("Bob", "Mario", None, 1), ("Carol", "Daisy", None, 0)]
+
+
+def test_a_score_typed_over_a_guess_releases_the_row(page, base_url, db, screens):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    # Not while typing: 5 is on the way to 54.
+    page.locator("#finish-score-0").press("ControlOrMeta+a")
+    page.keyboard.type("5")
+    assert _picked(page) == "Funky Kong"
+    page.keyboard.type("4")
+    page.locator("#finish-score-0").blur()
+    assert _picked(page) == "Funky Kong"
+    page.fill("#finish-score-0", "40")
+    page.locator("#finish-score-0").blur()
+    assert _picked(page) is None
+    assert _why(page) == "Typed in. Tap their row instead if it’s here."
+    # The row was right after all, and only the photo's digits wrong.
+    _row(page, "Funky Kong").click()
+    assert _picked(page) == "Funky Kong"
+    expect(page.locator("#finish-score-0")).to_have_value("40")
+    page.reload()
+    _title(page, "Alice")
+    assert (_picked(page), _why(page)) == ("Funky Kong", "You picked this one.")
+    _next(page)
+
+    # Straight to Next, without leaving the box first.
+    _title(page, "Bob")
+    page.fill("#finish-score-0", "33")
+    expect(page.locator("#player-next")).to_be_enabled()
+    page.press("#finish-score-0", "Enter")
+    _title(page, "Carol")
+    _row(page, "Toad").click()  # free again
+    _next(page)
+    save_cup(page)
+    assert {n: s["score"] for n, s in _scores(db, cup_id).items()} == {
+        "Alice": 40, "Bob": 33, "Carol": 49}
+    assert _matches(db, cup_id) == [("Alice", "Funky Kong", None, 0), ("Carol", "Toad", None, 1)]
+
+
+def test_correcting_the_score_of_a_tapped_row_keeps_the_row(page, base_url, db, screens):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    _row(page, "Toad").click()
+    page.fill("#finish-score-0", "47")
+    page.locator("#finish-score-0").blur()
+    assert _picked(page) == "Toad"
+    # Tapping it again changes nothing.
+    _row(page, "Toad").click()
+    expect(page.locator("#finish-score-0")).to_have_value("47")
+    _next(page)
+    for name in ("Bob", "Carol"):
+        _title(page, name)
+        _next(page)
+    save_cup(page)
+    assert _scores(db, cup_id)["Alice"]["score"] == 47
+    assert _matches(db, cup_id)[0] == ("Alice", "Toad", None, 1)
+
+
+@pytest.mark.parametrize("typed", ["-", "1200", "-1000", "1.5"])
+def test_an_unusable_line_says_so(page, base_url, db, typed):
+    cup_id = _cup(db, [{"name": "Alice", "line": 12}, "Bob"])
+    _open(page, base_url, cup_id, {"width": 360, "height": 740})
+    page.click("#photo-skip-btn")
+    page.fill("#finish-score-0", "60")
+    expect(page.locator("#player-hint")).to_be_hidden()
+    page.locator("#finish-line").press("ControlOrMeta+a")
+    page.keyboard.type(typed)
+    expect(page.locator("#player-hint")).to_have_text("Lines are whole numbers from −999 to +999.")
+    hint = page.locator("#player-hint").bounding_box()
+    assert hint["y"] + hint["height"] < page.locator("#player-next").bounding_box()["y"] < 740
+    expect(page.locator("#player-total")).to_have_text("–")
+    page.wait_for_timeout(400)
+    expect(page.locator("#player-next")).to_be_disabled()
+    page.click('[aria-label="Raise the line"]')
+    expect(page.locator("#player-hint")).to_be_hidden()
+    expect(page.locator("#player-next")).to_be_enabled()
 
 
 def test_a_player_with_no_history_picks_from_the_list(page, base_url, db, screens):
@@ -480,6 +566,147 @@ def test_a_tie_winner_is_dropped_when_the_tie_goes(page, base_url, db):
     assert all(not s["won_tiebreaker"] for s in _scores(db, cup_id).values())
 
 
+def _tie_answers(page):
+    """{names in the tie: the pressed button} for each question on review."""
+    return dict(page.evaluate("""() => [...document.querySelectorAll('#review-ties > div')].map(d => [
+        [...d.querySelectorAll('button')].slice(0, -1).map(b => b.textContent).join(),
+        [...d.querySelectorAll('[aria-pressed="true"]')].map(b => b.textContent).join()])"""))
+
+
+def _edit(page, name, score=None, line=None):
+    page.locator(".finish-result", has_text=name).click()
+    _title(page, name)
+    if score is not None:
+        page.fill("#finish-score-0", str(score))
+    if line is not None:
+        page.fill("#finish-line", str(line))
+    _next(page)
+    _title(page, "Look right?")
+
+
+@pytest.mark.parametrize("scores, answers, edits, expected", [
+    # The winner moves into someone else's tie.
+    ((60, 60, 50, 40), ["Alice"], [("Alice", 50, None)], {"Alice,Carol": "Leave tied"}),
+    # A third player joins.
+    ((60, 60, 50, 40), ["Alice"], [("Carol", 60, None)], {"Alice,Bob,Carol": "Leave tied"}),
+    # Two answered ties become one, a player at a time.
+    ((60, 60, 50, 50), ["Alice", "Carol"], [("Alice", 50, None)], {"Alice,Carol,Dave": "Leave tied"}),
+    ((60, 60, 50, 50), ["Alice", "Carol"], [("Alice", 50, None), ("Bob", 50, None)],
+     {"Alice,Bob,Carol,Dave": "Leave tied"}),
+    # Same players, another total.
+    ((60, 60, 50, 40), ["Alice"], [("Alice", 55, None), ("Bob", 55, None)], {"Alice,Bob": "Leave tied"}),
+    # A line does it, not a score.
+    ((60, 60, 50, 40), ["Alice"], [("Alice", None, -10)], {"Alice,Carol": "Leave tied"}),
+    # The other tie is a different question and keeps its answer.
+    ((60, 60, 50, 50), ["Alice", "Carol"], [("Alice", 61, None)], {"Carol,Dave": "Carol"}),
+    # Nothing changed, so neither does the answer.
+    ((60, 60, 50, 40), ["Alice"], [("Alice", 60, 0)], {"Alice,Bob": "Alice"}),
+])
+def test_a_tiebreaker_answer_is_for_that_exact_tie(page, base_url, db, scores, answers, edits, expected):
+    cup_id = _cup(db, [{"name": "Alice", "line": 0}, "Bob", "Carol", "Dave"])
+    _open(page, base_url, cup_id)
+    type_scores(page, *scores)
+    for name in answers:
+        page.locator("#review-ties button", has_text=name).click()
+    assert sorted(_tie_answers(page).values())[:len(answers)] == answers
+    for edit in edits:
+        _edit(page, *edit)
+    assert _tie_answers(page) == expected
+    save_cup(page)
+    assert [n for n, s in _scores(db, cup_id).items() if s["won_tiebreaker"]] == [
+        w for w in expected.values() if w != "Leave tied"]
+
+
+def test_a_new_player_in_a_tie_reopens_it(page, base_url, db):
+    cup_id = _cup(db, ["Alice", "Bob"])
+    _open(page, base_url, cup_id)
+    type_scores(page, 60, 60)
+    page.locator("#review-ties button", has_text="Alice").click()
+    page.reload()
+    assert _tie_answers(page) == {"Alice,Bob": "Alice"}
+    conn = get_connection(db)
+    carol = conn.execute("INSERT INTO players (name) VALUES ('Carol')").lastrowid
+    conn.execute("INSERT INTO cup_players (cup_id, player_id) VALUES (?, ?)", (cup_id, carol))
+    conn.commit()
+    conn.close()
+    page.reload()
+    _title(page, "Carol")
+    page.fill("#finish-score-0", "60")
+    _next(page)
+    _title(page, "Look right?")
+    assert _tie_answers(page) == {"Alice,Bob,Carol": "Leave tied"}
+
+
+@pytest.mark.parametrize("change, total", [("line = 9", "66"), ("has_line = 0", "57")])
+def test_cancelling_an_edit_does_not_bring_back_an_old_line(page, base_url, db, change, total):
+    """Bob's line changes elsewhere and the page reloads mid-edit."""
+    cup_id = _cup(db, ["Alice", {"name": "Bob", "line": 3}])
+    errors = _open(page, base_url, cup_id)
+    type_scores(page, 60, 57)
+    page.locator("#review-ties button", has_text="Bob").click()
+    page.locator(".finish-result", has_text="Alice").click()
+    conn = get_connection(db)
+    conn.execute(f"UPDATE players SET {change} WHERE name = 'Bob'")
+    conn.commit()
+    conn.close()
+    page.reload()
+    _title(page, "Alice")
+    page.click("#finish-back")
+    _title(page, "Look right?")
+    assert dict(r[1:] for r in _results(page)) == {"Alice": "60", "Bob": total}
+    save_cup(page)
+    bob = _scores(db, cup_id)["Bob"]
+    assert (bob["line_score"], bool(bob["won_tiebreaker"])) == (int(total), False)
+    assert errors == []
+
+
+def test_a_script_error_while_saving_sends_nothing(page, base_url, db):
+    cup_id = _cup(db, ["Alice", "Bob"])
+    _open(page, base_url, cup_id)
+    type_scores(page, 60, 50)
+    page.evaluate("document.querySelectorAll('.score-input')[1].remove()")
+    page.click("#save-cup-btn")
+    expect(page.locator("#review-note")).to_contain_text("nothing was sent")
+    assert _query(db, "SELECT status FROM cups WHERE id = ?", cup_id)[0]["status"] == "in_progress"
+    page.reload()
+    save_cup(page)
+    assert {n: s["score"] for n, s in _scores(db, cup_id).items()} == {"Alice": 60, "Bob": 50}
+
+
+def test_a_cleared_score_is_never_treated_as_confirmed(page, base_url, db):
+    cup_id = _cup(db, [{"name": "Alice", "line": 3}, "Bob"])
+    _open(page, base_url, cup_id)
+    type_scores(page, 60, 50)
+    page.click("#finish-back")
+    _title(page, "Bob")
+    page.click("#finish-back")
+    _title(page, "Alice")
+    page.fill("#finish-score-0", "")
+    page.click("#finish-back")
+    _title(page, "That’s the cup!")
+    page.click("#photo-skip-btn")
+    _title(page, "Alice")
+    expect(page.locator("#player-next")).to_be_disabled()
+
+
+def test_a_saved_cups_draft_is_cleared_and_a_live_ones_kept(page, base_url, db):
+    live = _cup(db, ["Dave"])
+    conn = get_connection(db)
+    conn.execute("UPDATE cups SET date = '2026-08-01 20:00:00' WHERE id = ?", (live,))
+    conn.commit()
+    conn.close()
+    cup_id = _cup(db, ["Alice"])
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    page.fill("#finish-score-0", "60")
+    _next(page)
+    page.evaluate("id => sessionStorage.setItem('km-finish-' + id, 'x')", live)
+    assert page.evaluate("sessionStorage.length") == 3
+    save_cup(page)
+    assert page.evaluate("Object.keys(sessionStorage)") == [f"km-finish-{live}"]
+
+
 def test_editing_can_take_a_later_players_row(page, base_url, db, screens):
     screens["wii"] = WII_SCREEN
     cup_id = _cup(db, TRIO)
@@ -536,6 +763,55 @@ def test_a_double_tap_never_confirms_the_next_step(page, base_url, db, screens):
     assert _query(db, "SELECT status FROM cups WHERE id = ?", cup_id)[0]["status"] == "in_progress"
 
 
+def _double_tap(page, locator):
+    """Two taps on the same spot, whatever is under it by the second."""
+    expect(page.locator("#cup-form.is-settling")).to_have_count(0)
+    box = locator.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.click(x, y)
+    page.wait_for_timeout(120)
+    page.mouse.click(x, y)
+
+
+def test_a_double_tap_on_a_review_row_picks_nothing(page, base_url, db, screens):
+    # Alice is last on review, right where Mario's row appears.
+    screens["wii"] = [("Yoshi", 60, True), ("Toad", 50, True), ("Mario", 40, True)]
+    cup_id = _cup(db, [{"name": "Alice", "wii": "Yoshi", "line": -25},
+                       {"name": "Bob", "wii": "Toad"}, {"name": "Carol", "wii": "Mario"}])
+    _open(page, base_url, cup_id)
+    _snap(page)
+    for name in ("Alice", "Bob", "Carol"):
+        _title(page, name)
+        _next(page)
+    _title(page, "Look right?")
+    _double_tap(page, page.locator(".finish-result", has_text="Alice"))
+    _title(page, "Alice")
+    assert (_picked(page), _why(page)) == ("Yoshi", "You confirmed this one.")
+    expect(page.locator("#finish-score-0")).to_have_value("60")
+
+
+def test_a_double_tap_on_see_all_characters_picks_nothing(page, base_url, db, screens):
+    names = "Toad Mario Yoshi Luigi Peach Daisy Wario Link Birdo Roy Iggy Larry".split()
+    screens["mk8dx"] = [(c, 60 - 4 * i, False) for i, c in enumerate(names)]
+    cup_id = _cup(db, [{"name": "Alice", "switch": "Toad"}, {"name": "Bob", "switch": "Yoshi"}],
+                  edition="mk8dx")
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    _double_tap(page, page.locator("text=See all characters"))
+    assert page.locator(".finish-pick").count() == 12
+    assert _picked(page) == "Toad"
+    expect(page.locator("#finish-score-0")).to_have_value("60")
+
+
+def test_a_double_tap_on_skip_skips_one_photo(page, base_url, db):
+    cup_id = _cup(db, ["Alice", "Bob"], edition="mixed", first="wii")
+    _open(page, base_url, cup_id)
+    _double_tap(page, page.locator("#photo-skip-btn"))
+    page.wait_for_timeout(100)
+    _title(page, "And the Wii screen?")
+
+
 def test_courses_date_bets_and_notes_are_still_editable(page, base_url, db):
     cup_id = _cup(db, ["Alice"])
     _open(page, base_url, cup_id)
@@ -581,7 +857,7 @@ def test_a_failed_read_falls_through_to_typing_and_keeps_the_photo(
     _snap(page)
     _title(page, "Alice")
     expect(page.locator("#player-note")).to_contain_text(message)
-    expect(page.locator("#player-note")).to_contain_text("still saved with the cup")
+    expect(page.locator("#player-note")).to_contain_text("will still be saved with the cup")
     page.fill("#finish-score-0", "60")
     _next(page)
     save_cup(page)
@@ -641,8 +917,51 @@ def test_a_photo_can_be_added_from_review_without_losing_typed_scores(page, base
     page.click("text=Add photo")
     _snap(page)
     _title(page, "Look right?")
-    assert "saved with the cup" in page.locator("#review-photos").text_content()
+    assert "will be saved with the cup" in page.locator("#review-photos").text_content()
     assert _results(page) == [["1st", "Alice", "60"], ["2nd", "Bob", "50"]]
+
+
+def _confirm_all(page, *names):
+    for name in names:
+        _title(page, name)
+        _next(page)
+    _title(page, "Look right?")
+
+
+@pytest.mark.parametrize("way_out", ["fails", "typed", "back"])
+def test_a_retake_that_is_not_read_loses_nothing(page, base_url, db, screens, way_out):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    page.fill("#finish-score-0", "55")
+    _confirm_all(page, "Alice", "Bob", "Carol")
+    before = _results(page)
+    old_photo = page.evaluate("id => sessionStorage['km-finish-' + id + '-photo']", cup_id)
+
+    if way_out == "fails":
+        screens["wii"] = ExtractionError("down")
+    else:
+        page.route("**/extract-scores", lambda r: None)
+    page.click("text=Change photo")
+    _title(page, "Your photo")
+    page.set_input_files("#photo-pick", {**SHOT, "buffer": OTHER_PNG})
+    if way_out == "typed":
+        page.click("#reading-type-btn")
+    elif way_out == "back":
+        _title(page, "Reading the scores")
+        page.click("#finish-back")
+        _title(page, "Your photo")
+        page.click("#photo-skip-btn")
+    _title(page, "Look right?")
+    if way_out == "fails":
+        expect(page.locator("#review-note")).to_contain_text("everything you entered is unchanged")
+    assert _results(page) == before
+    assert page.evaluate("id => sessionStorage['km-finish-' + id + '-photo']", cup_id) != old_photo
+    save_cup(page)
+    assert _scores(db, cup_id)["Alice"]["score"] == 55
+    assert [m[0] for m in _matches(db, cup_id)] == ["Bob", "Carol"]
 
 
 def test_a_retake_drops_what_the_old_photo_said(page, base_url, db, screens):
@@ -857,7 +1176,7 @@ def test_mixed_cup_reads_the_photo_saved_at_the_swap(page, base_url, db, screens
     page.fill("#finish-score-1", "29")
     _next(page)
     lines = page.locator("#review-photos p").all_text_contents()
-    assert lines == ["Wii photo saved with the cup ✓", "No Switch photo."]
+    assert lines == ["Wii photo saved ✓", "No Switch photo."]
     # The skipped one can still be added.
     page.click('#review-photos [data-photo="1"]')
     _snap(page)
@@ -887,6 +1206,47 @@ def test_a_failed_mixed_upload_stays_on_the_photo_step(page, base_url, db):
     expect(page.locator("#photo-error")).to_be_visible()
     _title(page, "That’s the cup!")
     expect(page.locator("#photo-skip-btn")).to_be_enabled()
+
+
+def test_a_hung_upload_can_be_skipped_and_still_counts_if_it_lands(page, base_url, db):
+    cup_id = _cup(db, ["Alice"], edition="mixed", first="wii")
+    held = []
+    page.route("**/photo/2", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    _open(page, base_url, cup_id)
+    _snap(page)
+    expect(page.locator("#photo-progress")).to_have_text("Saving the Switch photo…")
+    page.click("#photo-skip-btn")
+    _title(page, "And the Wii screen?")
+    expect(page.locator("#photo-spinner")).to_be_hidden()
+    type_scores(page, (30, 20))
+    photos = page.locator("#review-photos p")
+    assert photos.all_text_contents() == ["No Wii photo.", "No Switch photo."]
+    held[0].continue_()
+    expect(photos.nth(1)).to_have_text("Switch photo saved ✓")
+    assert _results(page) == [["1st", "Alice", "50"]]
+
+
+@pytest.mark.parametrize("edition, url, said", [
+    ("mixed", "**/photo/2", "The server took too long to save the photo."),
+    ("wii", "**/extract-scores", "The server took too long to read the photo."),
+])
+def test_a_request_that_never_answers_is_given_up_on(page, base_url, db, screens, edition, url, said):
+    cup_id = _cup(db, ["Alice"], edition=edition, first="wii" if edition == "mixed" else None)
+    asked = []
+    page.route(url, lambda r: asked.append(r))
+    page.clock.install()
+    _open(page, base_url, cup_id)
+    _snap(page)
+    expect(page.locator("#photo-spinner" if edition == "mixed" else "#reading-title")).to_be_visible()
+    while not asked:
+        page.wait_for_timeout(50)
+    page.clock.fast_forward(61_000)
+    if edition == "mixed":
+        expect(page.locator("#photo-error")).to_contain_text(said)
+        expect(page.locator("#photo-take-btn")).to_be_enabled()
+    else:
+        _title(page, "Alice")
+        expect(page.locator("#player-note")).to_contain_text(said)
 
 
 # --- Without the script -------------------------------------------------------

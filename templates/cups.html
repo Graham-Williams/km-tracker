@@ -108,6 +108,14 @@
 {% endif %}
 
 <script>
+    // These cups are saved, so what the finish page kept of them can go. A cup
+    // still in progress isn't listed here, and keeps its draft.
+    try {
+        {{ cups|map(attribute='id')|list|tojson }}.forEach(function (id) {
+            sessionStorage.removeItem("km-finish-" + id);
+            sessionStorage.removeItem("km-finish-" + id + "-photo");
+        });
+    } catch (e) { /* storage unavailable */ }
     // Convert UTC times to local for display
     document.querySelectorAll("time").forEach(function(el) {
         var utc = el.getAttribute("datetime");

@@ -50,6 +50,9 @@
         display: flex; flex-direction: column; gap: 0;
         min-height: calc(100vh - var(--space-4)); min-height: calc(100dvh - var(--space-4));
     }
+    /* Dead for a moment after a step or list changes: see settle(). */
+    .guided #cup-form.is-settling { pointer-events: none; }
+    .guided.page { touch-action: manipulation; }  /* a double tap isn't a zoom */
     .guided .flashes { margin-top: var(--space-2); padding-right: 48px; }
     .finish-step { flex: 1; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
     .finish-step[hidden], .finish-step [hidden], .finish-bar[hidden] { display: none; }
@@ -257,7 +260,7 @@
         <h1 class="finish-title" id="reading-title" tabindex="-1">Reading the scores</h1>
         <div class="finish-wait" role="status">
             <span class="photo-extract-spinner" aria-hidden="true"></span>
-            <p>This takes a few seconds. The photo is saved with the cup.</p>
+            <p id="reading-text"></p>
         </div>
         <div id="reading-shots" class="finish-rows"></div>
         <div class="finish-actions">
@@ -275,8 +278,9 @@
         <div class="finish-card" id="player-total-card">
             <span id="player-total-label"></span><b id="player-total" aria-live="polite"></b>
         </div>
-        <p class="muted" id="player-hint" hidden></p>
         <div class="finish-actions">
+            {# In the bar, so what's wrong is never hidden behind it. #}
+            <p class="finish-note" id="player-hint" role="status" hidden></p>
             <button type="button" class="btn btn-primary finish-big" id="player-next"></button>
         </div>
     </section>
@@ -289,6 +293,7 @@
                 <h1 class="finish-title" id="review-title" tabindex="-1">Look right?</h1>
                 <p class="muted">Tap anyone to change them.</p>
             </div>
+            <p class="finish-note" id="review-note" role="alert" hidden></p>
             <div class="finish-rows" id="review-results"></div>
             <div class="finish-rows" id="review-ties"></div>
             <div class="finish-rows" id="review-photos"></div>
