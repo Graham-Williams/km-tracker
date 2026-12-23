@@ -3088,7 +3088,7 @@ def cup_session_submit(cup_id):
         conn.close()
         flash(
             "The player roster changed since this page loaded — here are the "
-            "current players. Please re-enter the scores."
+            "current players. Please check the scores."
         )
         return redirect(url_for("cup_session_complete", cup_id=cup_id))
 

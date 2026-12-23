@@ -1580,6 +1580,20 @@ def test_a_saved_cup_shows_its_scores_and_points_to_the_edit_page(page, base_url
     page.wait_for_url(re.compile(rf"/cups/{cup_id}/edit$"))
 
 
+def test_the_theme_button_never_covers_a_long_list(page, base_url, db, screens):
+    names = ["Link", "Toad", "Mario", "Peach", "Daisy", "Yoshi", "Luigi", "Wario",
+             "Bowser", "Rosalina", "Waluigi", "Birdo"]
+    screens["mk8dx"] = [(n, 60 - 4 * i, False) for i, n in enumerate(names)]
+    cup_id = _cup(db, ["Alice", "Bob"], edition="mk8dx")
+    _open(page, base_url, cup_id, {"width": 360, "height": 740})
+    _snap(page)
+    _title(page, "Alice")
+    trigger = page.locator("#themeTrigger")
+    expect(trigger).to_be_in_viewport()
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    expect(trigger).not_to_be_in_viewport()
+
+
 # --- Fit ----------------------------------------------------------------------
 
 

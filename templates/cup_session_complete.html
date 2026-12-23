@@ -56,7 +56,10 @@
     .guided .flashes { margin-top: var(--space-2); padding-right: 48px; }
     .finish-step { flex: 1; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
     .finish-step[hidden], .finish-step [hidden], .finish-bar[hidden] { display: none; }
-    /* Room on the right for the fixed theme button. */
+    /* The theme button scrolls away here: fixed, it would sit on the scores at
+       the right edge of a long list and take their taps. */
+    body:has(.guided) .theme-picker { position: absolute; }
+    /* Room on the right for it at the top of the page. */
     .finish-bar {
         display: flex; align-items: center; gap: var(--space-3);
         min-height: 44px; margin-bottom: var(--space-3); padding-right: 52px;
