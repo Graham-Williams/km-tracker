@@ -28,6 +28,7 @@ import pytest
 import app as appmod
 from app import MAX_RACES, RACES_PER_BLOCK, block_edition
 from db import get_connection
+from helpers import players_with_characters
 from maps import MIXED_EDITION, other_edition
 from test_cup_session import _create_session, _setup_players
 from test_mixed_cups import _fix_flip, _play_half
@@ -147,15 +148,14 @@ def test_block_edition_follows_the_coin_flip(client, monkeypatch, first_edition)
     assert block_edition(cup, 2) == appmod.race_edition(cup, RACES_PER_BLOCK + 1)
 
 
-def test_default_character_field_raises_outside_the_base_editions():
-    # The dangerous old default: anything != 'wii' silently returned the SWITCH
-    # column, so 'mixed'/None read one console's characters against the other
-    # console's screen.
-    assert appmod.default_character_field("wii") == "default_character_wii"
-    assert appmod.default_character_field("mk8dx") == "default_character_switch"
+def test_likely_characters_raises_outside_the_base_editions(client):
+    # The dangerous silent default: treating 'mixed'/None as one of the consoles
+    # would read one console's characters against the other console's screen.
+    conn = get_connection()
     for bad in (MIXED_EDITION, None, "", "switch"):
         with pytest.raises(ValueError):
-            appmod.default_character_field(bad)
+            appmod.likely_characters(conn, [1], bad)
+    conn.close()
 
 
 # =============================================================================
@@ -955,20 +955,11 @@ def _fake_standings(*rows):
 
 
 def _two_console_players(client):
-    """Two players whose Wii and Switch mains DIFFER — the whole point of
+    """Two players whose Wii and Switch characters DIFFER — the whole point of
     resolving one edition per photo."""
-    for name, wii_char, switch_char in [
-        ("Alice", "Baby Peach", "Daisy"),
-        ("Bob", "Funky Kong", "Mario"),
-    ]:
-        client.post(
-            "/players",
-            data={
-                "name": name,
-                "default_character_wii": wii_char,
-                "default_character_switch": switch_char,
-            },
-        )
+    players_with_characters(
+        client, [("Alice", "Baby Peach", "Daisy"), ("Bob", "Funky Kong", "Mario")]
+    )
 
 
 def _start_mixed_with_characters(client, monkeypatch, first_edition="wii"):
@@ -998,11 +989,11 @@ def test_each_block_resolves_its_own_console_edition(client, monkeypatch, first_
     assert seen["edition"] != MIXED_EDITION
 
 
-def test_a_block_photo_fills_from_that_blocks_character_column(client, monkeypatch):
-    """THE trap this feature has to defuse: Alice mains Baby Peach on Wii and
-    Daisy on Switch. On the SWITCH screen a Baby Peach CPU sits at 39 — she must
+def test_a_block_photo_fills_from_that_consoles_character(client, monkeypatch):
+    """THE trap this feature has to defuse: Alice was last Baby Peach on Wii
+    and Daisy on Switch. On the SWITCH screen a Baby Peach CPU sits at 39 — she must
     get Daisy's 38, never the CPU's 39 (and Switch rows carry no highlight, so
-    only reading the right column can save her)."""
+    only using the right console's match can save her)."""
     _start_mixed_with_characters(client, monkeypatch, "wii")  # block 2 = Switch
     fake, _seen = _fake_standings(
         (1, "Daisy", 38, False), (2, "Baby Peach", 39, False), (3, "Mario", 30, False)
@@ -1017,7 +1008,7 @@ def test_a_block_photo_fills_from_that_blocks_character_column(client, monkeypat
     assert body["scores"] == {"1": 38, "2": 30}
 
 
-def test_a_block_one_photo_uses_the_wii_column(client, monkeypatch):
+def test_a_block_one_photo_uses_the_wii_character(client, monkeypatch):
     _start_mixed_with_characters(client, monkeypatch, "wii")
     fake, _seen = _fake_standings(
         (1, "Baby Peach", 45, True), (2, "Funky Kong", 41, True), (3, "Daisy", 60, False)
@@ -1069,7 +1060,7 @@ def test_a_stored_read_uses_that_blocks_own_photo(
 
     If it ever regresses, pressing "Read scores from this photo" on the block-1
     panel feeds block 2's Switch screen to an extraction told it's Wii, and
-    fills block 1 from the Wii character column — the exact CPU-character trap
+    fills block 1 from the Wii characters — the exact CPU-character trap
     this feature exists to close, with no highlight on Switch rows to veto it.
 
     Distinct bytes per block, both upload orders (so "newest of any block"

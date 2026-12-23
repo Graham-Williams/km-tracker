@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from db import get_connection
 
 
@@ -78,3 +80,48 @@ def create_score(client, cup_id=1, player_id=2, score=100, won_tiebreaker=False)
     if won_tiebreaker:
         data["won_tiebreaker"] = "on"
     return client.post("/scores", data=data, follow_redirects=True)
+
+
+def seed_match(player_id, character, edition="wii", hours_ago=1.0, cup_status="completed",
+               deleted=False):
+    """Record that a player was last matched to `character` on one console, as a
+    completed cup's saved photo match would. Returns the cup id."""
+    now = datetime.now(timezone.utc)
+    conn = get_connection()
+    n = conn.execute("SELECT COUNT(*) FROM cups WHERE id < 0").fetchone()[0]
+    # A negative id, so a test's own cups still count up from 1. Back-dated:
+    # cups.date is unique, and the likely character must never come from it.
+    cup_id = -1 - n
+    conn.execute(
+        "INSERT INTO cups (id, date, status, game_edition, deleted_at) VALUES (?, ?, ?, ?, ?)",
+        (cup_id, f"2001-01-01 00:{n // 60:02d}:{n % 60:02d}", cup_status, edition,
+         "2001-01-02 00:00:00" if deleted else None),
+    )
+    conn.execute(
+        "INSERT INTO photo_matches (created_at, cup_id, player_id, edition, read_id, "
+        "row_index, character, position, points, changed) "
+        "VALUES (?, ?, ?, ?, 0, 0, ?, 1, 60, 0)",
+        ((now - timedelta(hours=hours_ago)).strftime("%Y-%m-%d %H:%M:%S"), cup_id,
+         player_id, edition, character),
+    )
+    conn.commit()
+    conn.close()
+    return cup_id
+
+
+def players_with_characters(client, players):
+    """Create players matched to a character on each console earlier tonight.
+    players: (name, wii_character, switch_character); None means no match there.
+    Returns their ids in order (1.. in a fresh DB)."""
+    ids = []
+    for name, wii, switch in players:
+        create_player(client, name)
+        conn = get_connection()
+        player_id = conn.execute("SELECT id FROM players WHERE name = ?", (name,)).fetchone()["id"]
+        conn.close()
+        if wii:
+            seed_match(player_id, wii, "wii")
+        if switch:
+            seed_match(player_id, switch, "mk8dx")
+        ids.append(player_id)
+    return ids

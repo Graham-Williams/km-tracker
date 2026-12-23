@@ -17,7 +17,7 @@ import pytest
 import app as appmod
 from app import MAX_RACES, RACES_PER_BLOCK, edition_for_race
 from db import get_connection
-from helpers import create_player
+from helpers import create_player, players_with_characters
 from maps import MIXED_EDITION, TRACK_SETS, courses_for, other_edition
 from test_cup_session import _create_session, _setup_players, _submit_scores
 
@@ -1088,18 +1088,7 @@ def _fake_standings(*rows):
 
 
 def _setup_character_players(client):
-    for name, wii_char, switch_char in [
-        ("Alice", "Funky Kong", "Yoshi"),
-        ("Bob", "Yoshi", "Mario"),
-    ]:
-        client.post(
-            "/players",
-            data={
-                "name": name,
-                "default_character_wii": wii_char,
-                "default_character_switch": switch_char,
-            },
-        )
+    players_with_characters(client, [("Alice", "Funky Kong", "Yoshi"), ("Bob", "Yoshi", "Mario")])
 
 
 def _post_photo(client, cup_id):

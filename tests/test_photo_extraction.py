@@ -16,6 +16,7 @@ import app as app_module
 import extraction
 from db import get_connection
 from extraction import ExtractionError, Standings, StandingsRow
+from helpers import players_with_characters
 
 FAKE_JPEG_B64 = base64.b64encode(b"\xff\xd8fakejpegbytes").decode("ascii")
 
@@ -51,20 +52,6 @@ def _fake_rows(*rows):
     return fake_extract
 
 
-def _setup_players(client, players):
-    """players: list of (name, wii_char, switch_char). Returns ids in order."""
-    ids = []
-    for i, (name, wii_char, switch_char) in enumerate(players, start=1):
-        data = {"name": name}
-        if wii_char:
-            data["default_character_wii"] = wii_char
-        if switch_char:
-            data["default_character_switch"] = switch_char
-        client.post("/players", data=data)
-        ids.append(i)
-    return ids
-
-
 def _start_session(client, player_ids, edition="wii"):
     client.post(
         "/cup-session/new",
@@ -96,7 +83,7 @@ def test_no_api_key_returns_503(client, monkeypatch):
 
 
 def test_happy_path_matches_players_by_character(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None), ("Bob", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Yoshi", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(
         app_module,
@@ -119,7 +106,7 @@ def test_happy_path_matches_players_by_character(client, api_key, monkeypatch):
 
 
 def test_matching_is_case_insensitive(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module, "extract_standings", _fake_rows((1, "  funky kong ", 60))
@@ -129,7 +116,7 @@ def test_matching_is_case_insensitive(client, api_key, monkeypatch):
 
 
 def test_cpu_rows_are_ignored(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module,
@@ -144,7 +131,7 @@ def test_cpu_rows_are_ignored(client, api_key, monkeypatch):
 
 def test_shared_character_goes_to_ambiguous(client, api_key, monkeypatch):
     # Alice and Bob both claim Yoshi -> neither is filled.
-    _setup_players(client, [("Alice", "Yoshi", None), ("Bob", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None), ("Bob", "Yoshi", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(app_module, "extract_standings", _fake_rows((1, "Yoshi", 60)))
     data = _post(client, cup_id=cup_id).get_json()
@@ -154,7 +141,7 @@ def test_shared_character_goes_to_ambiguous(client, api_key, monkeypatch):
 
 def test_duplicate_rows_for_character_go_to_ambiguous(client, api_key, monkeypatch):
     # The screen shows Yoshi twice (e.g. a CPU also picked Yoshi) -> ambiguous.
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module, "extract_standings", _fake_rows((1, "Yoshi", 60), (5, "Yoshi", 30))
@@ -165,7 +152,7 @@ def test_duplicate_rows_for_character_go_to_ambiguous(client, api_key, monkeypat
 
 
 def test_player_without_character_is_unmatched(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None), ("Bob", None, None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", None, None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(app_module, "extract_standings", _fake_rows((1, "Funky Kong", 60)))
     data = _post(client, cup_id=cup_id).get_json()
@@ -174,7 +161,7 @@ def test_player_without_character_is_unmatched(client, api_key, monkeypatch):
 
 
 def test_player_character_not_on_screen_is_unmatched(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(app_module, "extract_standings", _fake_rows((1, "Mario", 60)))
     data = _post(client, cup_id=cup_id).get_json()
@@ -183,9 +170,9 @@ def test_player_character_not_on_screen_is_unmatched(client, api_key, monkeypatc
 
 
 def test_switch_cup_matches_on_switch_character(client, api_key, monkeypatch):
-    # Alice mains Funky Kong on Wii but Isabelle on Switch. An mk8dx cup must
-    # match against the Switch field.
-    _setup_players(client, [("Alice", "Funky Kong", "Isabelle")])
+    # Alice was last Funky Kong on Wii but Isabelle on Switch. An mk8dx cup
+    # must match against her Switch character.
+    players_with_characters(client, [("Alice", "Funky Kong", "Isabelle")])
     cup_id = _start_session(client, [1], edition="mk8dx")
     monkeypatch.setattr(
         app_module,
@@ -202,7 +189,7 @@ def test_switch_cup_matches_on_switch_character(client, api_key, monkeypatch):
 def test_only_highlighted_rows_are_matched(client, api_key, monkeypatch):
     # Alice=Funky Kong is highlighted; a non-highlighted Funky Kong row (a CPU)
     # also exists. Only the highlighted row's score is used.
-    _setup_players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module,
@@ -219,7 +206,7 @@ def test_cpu_sharing_human_character_is_ignored(client, api_key, monkeypatch):
     # The bug this feature fixes: a human on Yoshi (highlighted) plus a CPU
     # Yoshi (not highlighted). Pre-highlight this was ambiguous; now the human
     # matches cleanly and the CPU Yoshi is dropped.
-    _setup_players(client, [("Lizzy", "Yoshi", None)])
+    players_with_characters(client, [("Lizzy", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module,
@@ -236,7 +223,7 @@ def test_player_whose_character_only_appears_as_cpu_is_unmatched(
 ):
     # Bob mains Bowser but the only Bowser on screen is a CPU (not highlighted).
     # Bob must be left blank (unmatched), NOT auto-filled with the CPU's score.
-    _setup_players(client, [("Alice", "Yoshi", None), ("Bob", "Bowser", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None), ("Bob", "Bowser", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(
         app_module,
@@ -250,7 +237,7 @@ def test_player_whose_character_only_appears_as_cpu_is_unmatched(
 
 def test_two_humans_sharing_character_stay_ambiguous(client, api_key, monkeypatch):
     # Genuine collision: two highlighted humans both on Yoshi -> still ambiguous.
-    _setup_players(client, [("Alice", "Yoshi", None), ("Bob", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None), ("Bob", "Yoshi", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(
         app_module,
@@ -267,7 +254,7 @@ def test_off_character_human_not_auto_filled_from_cpu_row(client, api_key, monke
     # (non-highlighted, 33 pts) while he actually played a highlighted Dry
     # Bowser (10 pts). With OTHER rows highlighted, his Toad default must NOT
     # be auto-filled from the CPU Toad row — he's left blank to pick manually.
-    _setup_players(client, [("Graham", "Toad", None), ("Lizzy", "Yoshi", None)])
+    players_with_characters(client, [("Graham", "Toad", None), ("Lizzy", "Yoshi", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(
         app_module,
@@ -288,7 +275,7 @@ def test_off_character_human_not_auto_filled_from_cpu_row(client, api_key, monke
 def test_two_highlighted_rows_one_character_are_ambiguous(client, api_key, monkeypatch):
     # A single player mains Yoshi but TWO highlighted rows both show Yoshi
     # (e.g. a second human also on Yoshi) -> can't tell which is theirs.
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module,
@@ -303,7 +290,7 @@ def test_two_highlighted_rows_one_character_are_ambiguous(client, api_key, monke
 def test_zero_highlighted_falls_back_to_all_rows(client, api_key, monkeypatch):
     # Robustness: if the model flags NOTHING highlighted (bad detection / old
     # behavior), fall back to matching all rows so we never regress.
-    _setup_players(client, [("Alice", "Funky Kong", None), ("Bob", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Yoshi", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(
         app_module,
@@ -317,7 +304,7 @@ def test_zero_highlighted_falls_back_to_all_rows(client, api_key, monkeypatch):
 
 
 def test_raw_rows_carry_highlight_flag(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module,
@@ -335,7 +322,7 @@ def test_raw_rows_carry_highlight_flag(client, api_key, monkeypatch):
 def test_route_passes_cup_edition_to_extractor(client, api_key, monkeypatch):
     # The /extract-scores route must thread the cup's edition into
     # extract_standings so the prompt can describe the right screen cues.
-    _setup_players(client, [("Alice", "Funky Kong", "Isabelle")])
+    players_with_characters(client, [("Alice", "Funky Kong", "Isabelle")])
     cup_id = _start_session(client, [1], edition="mk8dx")
     seen = {}
 
@@ -372,7 +359,7 @@ def test_build_extraction_prompt_is_edition_specific():
 
 
 def test_manual_contract_edition_and_player_ids(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None), ("Bob", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Yoshi", None)])
     monkeypatch.setattr(
         app_module, "extract_standings", _fake_rows((1, "Funky Kong", 60), (2, "Yoshi", 54))
     )
@@ -469,7 +456,7 @@ def _count_calls(client, monkeypatch, n, cup_id=None):
 def test_extraction_allows_a_normal_cups_worth_of_reads(client, api_key, monkeypatch):
     """A mixed cup is two photos plus retries; the throttle must never get in
     the way of that. Anything under the limit sails through."""
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     statuses, calls = _count_calls(
         client, monkeypatch, app_module.EXTRACT_RATE_LIMIT_MAX, cup_id=cup_id
@@ -482,7 +469,7 @@ def test_extraction_is_throttled_per_ip(client, api_key, monkeypatch):
     """Each call is billed to Graham's Anthropic key, the stored-photo path
     needs no upload to trigger one, and everyone with the shared house password
     can reach it — so a loop must hit a wall rather than a credit-card bill."""
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     over = app_module.EXTRACT_RATE_LIMIT_MAX + 5
     statuses, calls = _count_calls(client, monkeypatch, over, cup_id=cup_id)
@@ -496,7 +483,7 @@ def test_extraction_is_throttled_per_ip(client, api_key, monkeypatch):
 def test_a_throttled_extraction_says_what_to_do(client, api_key, monkeypatch):
     """photo_score.js renders body.error verbatim, so the 429 has to be JSON
     with a useful sentence rather than an HTML error page."""
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     _count_calls(
         client, monkeypatch, app_module.EXTRACT_RATE_LIMIT_MAX, cup_id=cup_id
@@ -509,7 +496,7 @@ def test_a_throttled_extraction_says_what_to_do(client, api_key, monkeypatch):
 
 def test_the_throttle_window_expires(client, api_key, monkeypatch):
     """The bucket is a sliding window, not a permanent lockout."""
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     _count_calls(
         client, monkeypatch, app_module.EXTRACT_RATE_LIMIT_MAX, cup_id=cup_id
@@ -526,7 +513,7 @@ def test_the_throttle_window_expires(client, api_key, monkeypatch):
 def test_a_rejected_request_does_not_spend_quota(client, api_key, monkeypatch):
     """Only calls that are about to reach Anthropic are counted — a malformed
     request costs nothing, so it must not eat a real user's budget."""
-    _setup_players(client, [("Alice", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     for _ in range(app_module.EXTRACT_RATE_LIMIT_MAX * 2):
         assert _post(client, cup_id=99999).status_code == 404
@@ -538,7 +525,7 @@ def test_a_rejected_request_does_not_spend_quota(client, api_key, monkeypatch):
 
 
 def test_api_error_returns_502(client, api_key, monkeypatch):
-    _setup_players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
 
     def boom(image_b64, media_type, edition=None, meta=None):

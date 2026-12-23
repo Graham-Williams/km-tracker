@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Read the photo-match failure log (the photo_match_failures table).
+"""Read the photo read log (the photo_match_failures table).
 
-/extract-scores writes a row there whenever a standings photo couldn't be
-matched to every player, or the model call failed. This script is read-only.
+/extract-scores writes a row there for every standings photo it reads, and
+saving the cup records which row each player ended up with (photo_matches). By
+default this lists the reads worth a look: the matcher left someone blank for a
+reason other than having no recent character, the model call failed, or a person
+changed what the page had pre-selected. This script is read-only.
 
 Usage:
-    python scripts/photo_match_failures.py               # newest 20 failures
+    python scripts/photo_match_failures.py               # newest 20 worth a look
+    python scripts/photo_match_failures.py --all         # routine reads too
     python scripts/photo_match_failures.py --limit 100
-    python scripts/photo_match_failures.py --show <id>   # one entry in full, next
-                                                         # to the cup's final scores
+    python scripts/photo_match_failures.py --show <id>   # one entry in full, with the
+                                                         # guess and the final row per
+                                                         # player, and the final scores
     python scripts/photo_match_failures.py --image <id> <outpath>
 
 Reads DB_PATH from the environment or the repo's .env, like the app. On the box
@@ -17,6 +22,7 @@ run it inside the app container (the DB is owned by the container user):
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -38,6 +44,61 @@ def _loads(value):
     return None if value is None else json.loads(value)
 
 
+def _printable(value):
+    """Names and characters are free text (a photo can say anything); keep
+    control characters out of the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in str(value))
+
+
+def _has_matches_table(conn):
+    """A backup from before photo_matches existed is still readable."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_matches'"
+    ).fetchone() is not None
+
+
+def confirmed_matches(conn, row):
+    """What the page pre-selected for each player next to the row they ended up
+    with, for one read. Empty when the cup wasn't saved from this read (never
+    finished, scores typed, a newer photo, or a manual /cups/new read)."""
+    if not _has_matches_table(conn):
+        return []
+    raw_rows = _loads(row["raw_rows_json"]) or []
+    names = {p["player_id"]: p["name"] for p in _loads(row["players_json"])}
+
+    def character(index):
+        if index is None or not 0 <= index < len(raw_rows):
+            return None
+        return raw_rows[index]["character"]
+
+    return [
+        {
+            "player_id": m["player_id"],
+            "name": names.get(m["player_id"], f"player {m['player_id']}"),
+            "preselected_row_index": m["preselected_row_index"],
+            "preselected_character": character(m["preselected_row_index"]),
+            "preselect_reason": m["preselect_reason"],
+            "final_row_index": m["row_index"],
+            "final_character": m["character"],
+            "final_points": m["points"],
+            "corrected": bool(m["changed"]),
+        }
+        for m in conn.execute(
+            "SELECT * FROM photo_matches WHERE read_id = ? ORDER BY id", (row["id"],)
+        ).fetchall()
+    ]
+
+
+def _match_summary(match):
+    guess = (
+        "no guess"
+        if match["preselected_row_index"] is None
+        else f"{match['preselected_character']} (row {match['preselected_row_index']})"
+    )
+    final = f"{match['final_character']} (row {match['final_row_index']})"
+    return f"{match['name']}: {guess} -> {final}"
+
+
 def _cup_label(row):
     if row["cup_id"] is None:
         return "manual"
@@ -52,21 +113,39 @@ def _blank_players(row):
     return ", ".join(f"{e['name']} ({e['reason']})" for e in entries)
 
 
-def list_failures(conn, limit):
+def list_reads(conn, limit, include_routine=False):
+    where = ""
+    if not include_routine:
+        where = "WHERE outcome IN ('unmatched', 'extraction_error') "
+        if _has_matches_table(conn):
+            where += (
+                "OR id IN (SELECT read_id FROM photo_matches WHERE changed = 1) "
+            )
     rows = conn.execute(
-        "SELECT id, created_at, cup_id, block, outcome, unmatched_json, "
-        "ambiguous_json, error_text FROM photo_match_failures "
-        "ORDER BY id DESC LIMIT ?",
+        "SELECT id, created_at, cup_id, block, outcome, players_json, raw_rows_json, "
+        "unmatched_json, ambiguous_json, error_text FROM photo_match_failures "
+        f"{where}ORDER BY id DESC LIMIT ?",
         (limit,),
     ).fetchall()
     if not rows:
-        print("No photo match failures logged.")
+        print("No photo reads logged." if include_routine
+              else "No photo match failures logged.")
         return 0
     for row in rows:
-        detail = row["error_text"] if row["outcome"] == "extraction_error" else _blank_players(row)
+        details = [
+            row["error_text"] if row["outcome"] == "extraction_error"
+            else _blank_players(row)
+        ]
+        matches = confirmed_matches(conn, row)
+        corrected = [m for m in matches if m["corrected"]]
+        if corrected:
+            details.append("corrected " + ", ".join(map(_match_summary, corrected)))
+        elif matches:
+            details.append("no corrections")
+        detail = "; ".join(d for d in details if d)
         print(
             f"#{row['id']:<4} {row['created_at']}  {_cup_label(row):<18} "
-            f"{row['outcome']:<17} {detail}"
+            f"{row['outcome']:<17} {_printable(detail)}"
         )
     return 0
 
@@ -106,7 +185,8 @@ def final_scores(conn, row, players):
             {
                 "player_id": p["player_id"],
                 "name": p["name"],
-                "character_used": p["character_used"],
+                # Rows from before likely characters logged the default used.
+                "likely_character": p.get("likely_character", p.get("character_used")),
                 "matcher_points": guess["points"] if guess else None,
                 "final": score[field] if score else None,
                 "final_score": score["score"] if score else None,
@@ -117,12 +197,12 @@ def final_scores(conn, row, players):
     return out
 
 
-def show_failure(conn, failure_id):
+def show_read(conn, failure_id):
     row = conn.execute(
         "SELECT * FROM photo_match_failures WHERE id = ?", (failure_id,)
     ).fetchone()
     if row is None:
-        print(f"No photo match failure #{failure_id}.", file=sys.stderr)
+        print(f"No photo read #{failure_id}.", file=sys.stderr)
         return 1
     entry = {}
     for key in row.keys():
@@ -132,6 +212,7 @@ def show_failure(conn, failure_id):
             entry[key[: -len("_json")]] = _loads(row[key])
         else:
             entry[key] = row[key]
+    entry["matches"] = confirmed_matches(conn, row)
     entry["final_scores"] = final_scores(conn, row, entry["players"])
     print(json.dumps(entry, indent=2, sort_keys=True))
     return 0
@@ -139,22 +220,31 @@ def show_failure(conn, failure_id):
 
 def write_image(conn, failure_id, outpath):
     row = conn.execute(
-        "SELECT image, image_sha256 FROM photo_match_failures WHERE id = ?",
+        "SELECT image, image_sha256, cup_id FROM photo_match_failures WHERE id = ?",
         (failure_id,),
     ).fetchone()
     if row is None:
-        print(f"No photo match failure #{failure_id}.", file=sys.stderr)
+        print(f"No photo read #{failure_id}.", file=sys.stderr)
         return 1
-    if row["image"] is None:
+    image = row["image"]
+    if image is None:
+        # Routine reads never keep one and older rows drop theirs, but the cup
+        # it was saved with usually still has the same photo.
+        for photo in conn.execute(
+            "SELECT image FROM cup_photos WHERE cup_id = ?", (row["cup_id"],)
+        ):
+            if hashlib.sha256(photo["image"]).hexdigest() == row["image_sha256"]:
+                image = photo["image"]
+    if image is None:
         print(
-            f"Failure #{failure_id} no longer keeps its image (sha256 "
-            f"{row['image_sha256']}; look for it in cup_photos or a backup).",
+            f"Read #{failure_id} keeps no image (sha256 {row['image_sha256']}) and "
+            "its cup no longer has that photo; look in a backup.",
             file=sys.stderr,
         )
         return 1
     with open(outpath, "wb") as f:
-        f.write(row["image"])
-    print(f"Wrote {len(row['image'])} bytes to {outpath}")
+        f.write(image)
+    print(f"Wrote {len(image)} bytes to {outpath}")
     return 0
 
 
@@ -163,6 +253,7 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--show", type=int, metavar="ID")
     group.add_argument("--image", nargs=2, metavar=("ID", "OUTPATH"))
+    parser.add_argument("--all", action="store_true", help="list routine reads too")
     parser.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
 
@@ -175,10 +266,10 @@ def main(argv=None):
     conn = get_connection(db_path)
     try:
         if args.show is not None:
-            return show_failure(conn, args.show)
+            return show_read(conn, args.show)
         if args.image:
             return write_image(conn, int(args.image[0]), args.image[1])
-        return list_failures(conn, args.limit)
+        return list_reads(conn, args.limit, args.all)
     finally:
         conn.close()
 

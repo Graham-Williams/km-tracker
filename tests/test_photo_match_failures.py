@@ -1,8 +1,9 @@
-"""The /extract-scores failure log (photo_match_failures) and its read script.
+"""The /extract-scores read log (photo_match_failures) and its read script.
 
-Whenever a photo can't be matched to every player — or the model call fails —
-the request is recorded with everything needed to debug it later. Nothing the
-browser sees may change, and a problem writing the log must never surface.
+Every photo read is recorded with everything needed to debug it later, and its
+id goes back to the browser as read_id. Only reads worth a look keep the photo,
+and a problem writing the log must never surface. What people then confirm
+(photo_matches) is covered in test_photo_matches.py.
 
 The Claude API is never called: app.extract_standings is monkeypatched. Every
 image is a synthetic byte string — standings photos are pictures of someone's
@@ -22,6 +23,7 @@ import pytest
 import app as app_module
 from db import get_connection, init_db
 from extraction import EXTRACTION_MODEL, ExtractionError, Standings, StandingsRow
+from helpers import players_with_characters, seed_match
 from maps import MIXED_EDITION
 from test_cup_session import _create_session, _play_four_races
 from test_mixed_cups import _fix_flip
@@ -51,17 +53,6 @@ def _fake(monkeypatch, *rows, meta_fill=None):
         return standings
 
     monkeypatch.setattr(app_module, "extract_standings", fake_extract)
-
-
-def _players(client, players):
-    """players: (name, wii_char, switch_char). Ids are 1.. in order."""
-    for name, wii, switch in players:
-        data = {"name": name}
-        if wii:
-            data["default_character_wii"] = wii
-        if switch:
-            data["default_character_switch"] = switch
-        client.post("/players", data=data)
 
 
 def _session(client, ids, edition="wii"):
@@ -95,7 +86,7 @@ def _j(row, key):
 
 
 def test_unmatched_player_writes_one_full_row(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", "Yoshi"), ("Bob", "Toad", "Mario")])
+    players_with_characters(client, [("Alice", "Funky Kong", "Yoshi"), ("Bob", "Toad", "Mario")])
     cup_id = _session(client, [1, 2])
     _fake(
         monkeypatch,
@@ -106,7 +97,6 @@ def test_unmatched_player_writes_one_full_row(client, api_key, monkeypatch):
     )
     response = _extract(client, cup_id=cup_id)
 
-    # The response is exactly what it always was.
     assert response.status_code == 200
     assert response.get_json() == {
         "scores": {"1": 60},
@@ -118,6 +108,8 @@ def test_unmatched_player_writes_one_full_row(client, api_key, monkeypatch):
             {"position": 1, "character": "Funky Kong", "points": 60, "is_highlighted": True},
             {"position": 2, "character": "Daisy", "points": 50, "is_highlighted": False},
         ],
+        "likely_characters": {"1": "Funky Kong", "2": "Toad"},
+        "read_id": _log_rows()[0]["id"],
     }
 
     rows = _log_rows()
@@ -133,11 +125,20 @@ def test_unmatched_player_writes_one_full_row(client, api_key, monkeypatch):
     assert row["cup_first_edition"] is None
     assert row["edition_used"] == "wii"
     assert row["partial_half"] == 0
+    # Each player's likely character, with the cup and time it came from.
+    conn = get_connection()
+    source = {
+        r["player_id"]: (r["cup_id"], r["created_at"])
+        for r in conn.execute("SELECT * FROM photo_matches WHERE edition = 'wii'")
+    }
+    conn.close()
     assert _j(row, "players_json") == [
-        {"player_id": 1, "name": "Alice", "default_character_wii": "Funky Kong",
-         "default_character_switch": "Yoshi", "character_used": "Funky Kong"},
-        {"player_id": 2, "name": "Bob", "default_character_wii": "Toad",
-         "default_character_switch": "Mario", "character_used": "Toad"},
+        {"player_id": 1, "name": "Alice", "likely_character": "Funky Kong",
+         "likely_cup_id": source[1][0], "likely_matched_at": source[1][1],
+         "likely_none_reason": None},
+        {"player_id": 2, "name": "Bob", "likely_character": "Toad",
+         "likely_cup_id": source[2][0], "likely_matched_at": source[2][1],
+         "likely_none_reason": None},
     ]
     assert _j(row, "raw_rows_json") == response.get_json()["raw_rows"]
     assert row["any_highlighted"] == 1
@@ -151,7 +152,9 @@ def test_unmatched_player_writes_one_full_row(client, api_key, monkeypatch):
         {"player_id": 2, "name": "Bob", "character": "Toad",
          "reason": "character_not_on_screen"},
     ]
-    assert _j(row, "response_json") == response.get_json()
+    sent = response.get_json()
+    del sent["read_id"]  # it only exists once the row does
+    assert _j(row, "response_json") == sent
     assert row["model"] == EXTRACTION_MODEL
     assert "Mario Kart Wii" in row["prompt_text"]
     assert (row["response_id"], row["stop_reason"]) == ("msg_123", "end_turn")
@@ -164,19 +167,48 @@ def test_unmatched_player_writes_one_full_row(client, api_key, monkeypatch):
     assert row["created_at"]
 
 
-def test_no_default_character_reason(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", None), ("Bob", None, None)])
+def test_no_recent_character_reason(client, api_key, monkeypatch):
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", None, None)])
     cup_id = _session(client, [1, 2])
     _fake(monkeypatch, (1, "Funky Kong", 60, True))
     _extract(client, cup_id=cup_id)
     (row,) = _log_rows()
     assert _j(row, "unmatched_json") == [
-        {"player_id": 2, "name": "Bob", "character": None, "reason": "no_default_character"}
+        {"player_id": 2, "name": "Bob", "character": None, "reason": "no_recent_character"}
     ]
+    # Bob is blank only because there is nothing to guess from: routine, so the
+    # row is kept but the photo isn't.
+    assert row["outcome"] == "no_history"
+    assert row["image"] is None
+    assert row["image_sha256"] == hashlib.sha256(PHOTO_BYTES).hexdigest()
+    assert _j(row, "players_json")[1]["likely_none_reason"] == "never_matched"
+
+
+def test_no_history_next_to_a_real_miss_is_still_unmatched(client, api_key, monkeypatch):
+    players_with_characters(client, [("Alice", "Toad", None), ("Bob", None, None)])
+    cup_id = _session(client, [1, 2])
+    _fake(monkeypatch, (1, "Funky Kong", 60, True))
+    _extract(client, cup_id=cup_id)
+    (row,) = _log_rows()
+    assert row["outcome"] == "unmatched"
+    assert bytes(row["image"]) == PHOTO_BYTES
+
+
+def test_an_old_match_is_logged_as_too_old_with_its_source(client, api_key, monkeypatch):
+    players_with_characters(client, [("Alice", None, None)])
+    old_cup = seed_match(1, "Toad", hours_ago=30)
+    cup_id = _session(client, [1])
+    _fake(monkeypatch, (1, "Toad", 60, True))
+    _extract(client, cup_id=cup_id)
+    (row,) = _log_rows()
+    (player,) = _j(row, "players_json")
+    assert player["likely_character"] is None
+    assert player["likely_none_reason"] == "last_match_too_old"
+    assert player["likely_cup_id"] == old_cup and player["likely_matched_at"]
 
 
 def test_shared_character_is_logged_as_ambiguous(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Yoshi", None), ("Bob", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None), ("Bob", "Yoshi", None)])
     cup_id = _session(client, [1, 2])
     _fake(monkeypatch, (1, "Yoshi", 60, True), (2, "Yoshi", 50, True))
     response = _extract(client, cup_id=cup_id)
@@ -190,7 +222,7 @@ def test_shared_character_is_logged_as_ambiguous(client, api_key, monkeypatch):
 
 
 def test_character_only_on_cpu_rows_reason(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
     cup_id = _session(client, [1, 2])
     # Toad is on screen, but only as a CPU (translucent) row.
     _fake(monkeypatch, (1, "Funky Kong", 60, True), (2, "Dry Bowser", 55, True),
@@ -212,7 +244,7 @@ def test_character_only_on_cpu_rows_reason(client, api_key, monkeypatch):
     ],
 )
 def test_other_reasons(client, api_key, monkeypatch, rows, reason, bucket):
-    _players(client, [("Bob", "Toad", None)])
+    players_with_characters(client, [("Bob", "Toad", None)])
     cup_id = _session(client, [1])
     _fake(monkeypatch, *rows)
     _extract(client, cup_id=cup_id)
@@ -220,17 +252,35 @@ def test_other_reasons(client, api_key, monkeypatch, rows, reason, bucket):
     assert [e["reason"] for e in _j(row, bucket)] == [reason]
 
 
-def test_full_match_writes_nothing(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+def test_a_full_match_is_logged_without_its_photo(client, api_key, monkeypatch):
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
     cup_id = _session(client, [1, 2])
     _fake(monkeypatch, (1, "Funky Kong", 60, True), (2, "Toad", 50, True))
     response = _extract(client, cup_id=cup_id)
     assert response.get_json()["scores"] == {"1": 60, "2": 50}
-    assert _log_rows() == []
+    (row,) = _log_rows()
+    assert row["id"] == response.get_json()["read_id"]
+    assert row["outcome"] == "matched"
+    assert row["image"] is None
+    assert row["image_bytes"] == len(PHOTO_BYTES)
+    assert len(_j(row, "raw_rows_json")) == 2
+
+
+def test_routine_reads_never_push_a_useful_photo_out(client, api_key, monkeypatch):
+    monkeypatch.setattr(app_module, "PHOTO_MATCH_LOG_KEEP_IMAGES", 2)
+    players_with_characters(client, [("Bob", "Toad", None)])
+    cup_id = _session(client, [1])
+    _fake(monkeypatch, (1, "Mario", 60, True))
+    _extract(client, cup_id=cup_id)
+    _extract(client, cup_id=cup_id)
+    _fake(monkeypatch, (1, "Toad", 60, True))
+    for _ in range(4):
+        _extract(client, cup_id=cup_id)
+    assert [r["image"] is not None for r in _log_rows()] == [True, True] + [False] * 4
 
 
 def test_extraction_error_is_logged_and_502_unchanged(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _session(client, [1])
 
     def boom(image_b64, media_type, edition=None, meta=None):
@@ -241,10 +291,11 @@ def test_extraction_error_is_logged_and_502_unchanged(client, api_key, monkeypat
     monkeypatch.setattr(app_module, "extract_standings", boom)
     response = _extract(client, cup_id=cup_id)
     assert response.status_code == 502
-    assert response.get_json() == {
-        "error": "Could not read the photo. Try another shot or enter scores manually."
-    }
     (row,) = _log_rows()
+    assert response.get_json() == {
+        "error": "Could not read the photo. Try another shot or enter scores manually.",
+        "read_id": row["id"],
+    }
     assert row["outcome"] == "extraction_error"
     assert row["error_text"] == "Claude API call failed: overloaded"
     assert row["request_id"] == "req_9"
@@ -255,19 +306,19 @@ def test_extraction_error_is_logged_and_502_unchanged(client, api_key, monkeypat
 
 
 def test_manual_request_kind(client, api_key, monkeypatch):
-    _players(client, [("Alice", None, "Yoshi"), ("Bob", None, "Mario")])
+    players_with_characters(client, [("Alice", None, "Yoshi"), ("Bob", None, "Mario")])
     _fake(monkeypatch, (1, "Yoshi", 60, False))
     _extract(client, edition="mk8dx", player_ids=[1, 2])
     (row,) = _log_rows()
     assert row["request_kind"] == "manual"
     assert row["cup_id"] is None and row["cup_game_edition"] is None
     assert row["edition_used"] == "mk8dx"
-    assert _j(row, "players_json")[1]["character_used"] == "Mario"
+    assert _j(row, "players_json")[1]["likely_character"] == "Mario"
 
 
 def test_stored_block_photo_is_logged_with_its_photo_id(client, api_key, monkeypatch):
     _fix_flip(monkeypatch, "wii")
-    _players(client, [("Alice", "Baby Peach", "Daisy"), ("Bob", "Funky Kong", "Mario")])
+    players_with_characters(client, [("Alice", "Baby Peach", "Daisy"), ("Bob", "Funky Kong", "Mario")])
     cup_id = _session(client, [1, 2], edition=MIXED_EDITION)
     upload = client.post(
         f"/cups/{cup_id}/photo/1", json={"image": PHOTO_B64, "mime_type": "image/jpeg"}
@@ -293,7 +344,7 @@ def test_stored_block_photo_is_logged_with_its_photo_id(client, api_key, monkeyp
 
 def test_partial_half_logs_what_the_response_suppresses(client, api_key, monkeypatch):
     _fix_flip(monkeypatch, "wii")
-    _players(client, [("Alice", "Funky Kong", "Yoshi"), ("Bob", "Yoshi", "Mario")])
+    players_with_characters(client, [("Alice", "Funky Kong", "Yoshi"), ("Bob", "Yoshi", "Mario")])
     cup_id = _session(client, [1, 2], edition=MIXED_EDITION)
     # Blockless mixed request -> the second console's (mk8dx) screen.
     _fake(monkeypatch, (1, "Yoshi", 42, False))
@@ -311,28 +362,29 @@ def test_partial_half_logs_what_the_response_suppresses(client, api_key, monkeyp
         {"player_id": 2, "name": "Bob", "character": "Mario",
          "reason": "character_not_on_screen"}
     ]
+    del body["read_id"]
     assert _j(row, "response_json") == body
 
 
-def test_player_defaults_are_a_snapshot(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Toad", None)])
+def test_likely_characters_are_a_snapshot(client, api_key, monkeypatch):
+    players_with_characters(client, [("Alice", "Toad", None)])
     cup_id = _session(client, [1])
     _fake(monkeypatch, (1, "Funky Kong", 60, True))
     _extract(client, cup_id=cup_id)
 
-    client.post("/players/1/edit", data={"name": "Alice", "default_character_wii": "Funky Kong"})
+    # A later match changes what the next read will expect, not this record.
+    seed_match(1, "Funky Kong", hours_ago=0)
     conn = get_connection()
-    now = conn.execute("SELECT default_character_wii FROM players WHERE id = 1").fetchone()[0]
+    now = app_module.likely_characters(conn, [1], "wii")[1]["character"]
     conn.close()
-    assert now == "Funky Kong"  # the edit really happened
+    assert now == "Funky Kong"
 
     (row,) = _log_rows()
-    assert _j(row, "players_json")[0]["default_character_wii"] == "Toad"
-    assert _j(row, "players_json")[0]["character_used"] == "Toad"
+    assert _j(row, "players_json")[0]["likely_character"] == "Toad"
 
 
 def test_a_logging_failure_never_changes_the_response(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
     cup_id = _session(client, [1, 2])
     _fake(monkeypatch, (1, "Funky Kong", 60, True))
     expected = _extract(client, cup_id=cup_id).get_json()
@@ -341,15 +393,16 @@ def test_a_logging_failure_never_changes_the_response(client, api_key, monkeypat
     def explode(conn, record):
         raise sqlite3.OperationalError("disk I/O error")
 
-    monkeypatch.setattr(app_module, "_insert_photo_match_failure", explode)
+    monkeypatch.setattr(app_module, "_insert_photo_read", explode)
     response = _extract(client, cup_id=cup_id)
     assert response.status_code == 200
-    assert response.get_json() == expected
+    # The same answer; there is just no logged read to point at.
+    assert response.get_json() == {**expected, "read_id": None}
     assert len(_log_rows()) == 1
 
 
 def test_a_logging_failure_never_changes_the_502(client, api_key, monkeypatch):
-    _players(client, [("Alice", "Funky Kong", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None)])
     cup_id = _session(client, [1])
 
     def boom(image_b64, media_type, edition=None, meta=None):
@@ -359,7 +412,7 @@ def test_a_logging_failure_never_changes_the_502(client, api_key, monkeypatch):
         raise RuntimeError("nope")
 
     monkeypatch.setattr(app_module, "extract_standings", boom)
-    monkeypatch.setattr(app_module, "_insert_photo_match_failure", explode)
+    monkeypatch.setattr(app_module, "_insert_photo_read", explode)
     response = _extract(client, cup_id=cup_id)
     assert response.status_code == 502
     assert "error" in response.get_json()
@@ -367,7 +420,7 @@ def test_a_logging_failure_never_changes_the_502(client, api_key, monkeypatch):
 
 def test_only_the_newest_rows_keep_their_image(client, api_key, monkeypatch):
     monkeypatch.setattr(app_module, "PHOTO_MATCH_LOG_KEEP_IMAGES", 3)
-    _players(client, [("Bob", "Toad", None)])
+    players_with_characters(client, [("Bob", "Toad", None)])
     cup_id = _session(client, [1])
     _fake(monkeypatch, (1, "Mario", 60, True))
     for _ in range(4):
@@ -382,7 +435,7 @@ def test_only_the_newest_rows_keep_their_image(client, api_key, monkeypatch):
 def test_retention_default_is_fifteen(client, api_key, monkeypatch):
     # Every DB change is snapshotted to Drive whole, so the cap stays small.
     assert app_module.PHOTO_MATCH_LOG_KEEP_IMAGES == 15
-    _players(client, [("Bob", "Toad", None)])
+    players_with_characters(client, [("Bob", "Toad", None)])
     cup_id = _session(client, [1])
     _fake(monkeypatch, (1, "Mario", 60, True))
     # The real route would 429 after 10; the throttle isn't under test here.
@@ -396,7 +449,7 @@ def test_retention_default_is_fifteen(client, api_key, monkeypatch):
 
 
 def test_bad_requests_and_throttled_requests_write_nothing(client, api_key, monkeypatch):
-    _players(client, [("Bob", "Toad", None)])
+    players_with_characters(client, [("Bob", "Toad", None)])
     cup_id = _session(client, [1])
     _fake(monkeypatch, (1, "Mario", 60, True))
     assert _extract(client, cup_id=cup_id, mime_type="image/gif").status_code == 400
@@ -409,7 +462,7 @@ def test_bad_requests_and_throttled_requests_write_nothing(client, api_key, monk
 
 def test_no_api_key_writes_nothing(client, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    _players(client, [("Bob", "Toad", None)])
+    players_with_characters(client, [("Bob", "Toad", None)])
     cup_id = _session(client, [1])
     assert _extract(client, cup_id=cup_id).status_code == 503
     assert _log_rows() == []
@@ -424,21 +477,18 @@ def test_diagnostics_do_not_change_the_matcher_result():
         StandingsRow(position=2, character="Yoshi", points=50, is_highlighted=False),
     ]).rows
     players = [
-        {"player_id": 1, "name": "A", "default_character_wii": "Toad",
-         "default_character_switch": None},
-        {"player_id": 2, "name": "B", "default_character_wii": "Yoshi",
-         "default_character_switch": None},
-        {"player_id": 3, "name": "C", "default_character_wii": None,
-         "default_character_switch": None},
+        {"player_id": 1, "name": "A", "likely_character": "Toad"},
+        {"player_id": 2, "name": "B", "likely_character": "Yoshi"},
+        {"player_id": 3, "name": "C", "likely_character": None},
     ]
     diagnostics = {}
-    plain = app_module.match_standings_to_players(rows, players, "wii")
-    noted = app_module.match_standings_to_players(rows, players, "wii", diagnostics=diagnostics)
+    plain = app_module.match_standings_to_players(rows, players)
+    noted = app_module.match_standings_to_players(rows, players, diagnostics=diagnostics)
     assert plain == noted == ({1: 60}, [], ["B", "C"])
     assert {pid: d["reason"] for pid, d in diagnostics.items()} == {
         1: "matched_highlighted_row",
         2: "character_only_on_cpu_rows",
-        3: "no_default_character",
+        3: "no_recent_character",
     }
     assert all(d["reason"] in app_module.PHOTO_MATCH_REASONS for d in diagnostics.values())
 
@@ -481,7 +531,7 @@ def _seed_failure_on_completed_cup(client, monkeypatch):
     """A live cup whose photo left Bob unmatched, then completed by hand with
     the real scores (Alice 88, Bob 61) — the normal way a failure happens."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    _players(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
     cup_id = _session(client, [1, 2])
     _fake(monkeypatch, (1, "Funky Kong", 88, True), (2, "Dry Bowser", 61, True))
     assert _extract(client, cup_id=cup_id).status_code == 200
@@ -546,7 +596,43 @@ def test_script_lists_and_writes_the_image(client, monkeypatch, capsys, tmp_path
     conn.commit()
     conn.close()
     assert _script("--image", str(failure_id), str(tmp_path / "x.jpg")) == 1
-    assert "no longer keeps its image" in capsys.readouterr().err
+    assert "keeps no image" in capsys.readouterr().err
+
+    # The cup's own copy of the same photo stands in for it.
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO cup_photos (cup_id, image, mime_type, created_at) "
+        "VALUES (1, ?, 'image/jpeg', '2026-01-01 00:00:00')", (PHOTO_BYTES,)
+    )
+    conn.commit()
+    conn.close()
+    assert _script("--image", str(failure_id), str(tmp_path / "x.jpg")) == 0
+    assert (tmp_path / "x.jpg").read_bytes() == PHOTO_BYTES
+
+
+def test_script_reads_rows_logged_before_likely_characters(client, monkeypatch, capsys):
+    """Entries written under default characters, in a database (or backup) that
+    has no photo_matches table yet, still list and show."""
+    failure_id = _seed_failure_on_completed_cup(client, monkeypatch)
+    old_players = [
+        {"player_id": 1, "name": "Alice", "default_character_wii": "Funky Kong",
+         "default_character_switch": None, "character_used": "Funky Kong"},
+        {"player_id": 2, "name": "Bob", "default_character_wii": "Toad",
+         "default_character_switch": None, "character_used": "Toad"},
+    ]
+    conn = get_connection()
+    conn.execute("UPDATE photo_match_failures SET players_json = ?", (json.dumps(old_players),))
+    conn.execute("DROP TABLE photo_matches")
+    conn.commit()
+    conn.close()
+    assert _script() == 0
+    assert "Bob (character_not_on_screen)" in capsys.readouterr().out
+    assert _script("--show", str(failure_id)) == 0
+    entry = json.loads(capsys.readouterr().out)
+    assert entry["players"] == old_players
+    assert entry["matches"] == []
+    finals = {p["name"]: p for p in entry["final_scores"]["players"]}
+    assert finals["Bob"]["likely_character"] == "Toad" and finals["Bob"]["final"] == 61
 
 
 def test_script_show_unknown_id(client, capsys):
@@ -670,5 +756,5 @@ def test_build_closes_its_cup_connection_when_the_read_fails(monkeypatch):
         "mime_type": "image/jpeg",
     }
     with pytest.raises(sqlite3.OperationalError):
-        app_module._build_photo_match_failure(context, {}, "unmatched")
+        app_module._build_photo_read(context, {}, "unmatched")
     assert closed == [True]
