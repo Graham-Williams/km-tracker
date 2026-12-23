@@ -103,6 +103,12 @@ def run_migrations(conn):
     if "block2_score" not in score_columns:
         conn.execute("ALTER TABLE scores ADD COLUMN block2_score INTEGER")
 
+    # photo_match_failures (the /extract-scores debug log) needs NO step here:
+    # it is a whole new table, and schema.sql's CREATE TABLE IF NOT EXISTS —
+    # which init_db always runs before this — creates it on an existing DB.
+    # Repeating its DDL here would only give the two copies a way to drift.
+    # When it gains a column, the ALTER goes here like the ones above.
+
 
 def init_db(db_path=None):
     if db_path is None:

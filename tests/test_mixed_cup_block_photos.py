@@ -946,7 +946,7 @@ def _fake_standings(*rows):
     )
     seen = {}
 
-    def fake_extract(image_b64, media_type, edition=None):
+    def fake_extract(image_b64, media_type, edition=None, meta=None):
         seen["edition"] = edition
         seen["image"] = image_b64
         return standings

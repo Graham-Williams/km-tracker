@@ -85,3 +85,48 @@ CREATE TABLE IF NOT EXISTS scores (
     FOREIGN KEY (player_id) REFERENCES players(id),
     UNIQUE(cup_id, player_id)
 );
+
+-- Debug log for photo score extraction (POST /extract-scores). One row each
+-- time a photo could not be fully matched to the players (or the model call
+-- failed), holding everything needed to replay the decision later: the player
+-- defaults AT THAT MOMENT, every row the model read, what the matcher filled
+-- and why each other player was left blank, the prompt, the API response
+-- metadata and the photo itself. Debug-only: nothing in the app reads it
+-- (scripts/photo_match_failures.py does). Write-once, never updated except to
+-- NULL `image` on all but the newest PHOTO_MATCH_LOG_KEEP_IMAGES rows. No
+-- foreign keys on purpose: the log must survive player deletion and outlive
+-- whatever it describes.
+CREATE TABLE IF NOT EXISTS photo_match_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at DATETIME NOT NULL,   -- UTC 'YYYY-MM-DD HH:MM:SS'
+    outcome TEXT NOT NULL,          -- 'unmatched' (>=1 player unmatched/ambiguous) | 'extraction_error'
+    request_kind TEXT NOT NULL,     -- 'cup' | 'block' (mixed-cup console block) | 'manual' (/cups/new)
+    cup_id INTEGER,                 -- NULL for 'manual'
+    block INTEGER,                  -- 1|2 for 'block', else NULL
+    photo_source TEXT NOT NULL,     -- 'upload' (in the request) | 'stored' (read from cup_photos)
+    stored_photo_id INTEGER,        -- the cup_photos.id read when photo_source = 'stored'
+    cup_game_edition TEXT,          -- snapshot of cups.game_edition (NULL for 'manual')
+    cup_first_edition TEXT,         -- snapshot of cups.first_edition (NULL for 'manual'/pure cups)
+    edition_used TEXT NOT NULL,     -- the ONE base edition the prompt and the matcher used
+    partial_half BOOLEAN NOT NULL DEFAULT 0,  -- blockless mixed request: response auto-fill suppressed
+    players_json TEXT NOT NULL,     -- [{player_id, name, default_character_wii, default_character_switch, character_used}]
+    raw_rows_json TEXT,             -- [{position, character, points, is_highlighted}] as the model returned them
+    any_highlighted BOOLEAN,
+    matched_json TEXT,              -- {player_id: {name, character, points, row_index, position, is_highlighted, reason}} BEFORE partial_half suppression
+    ambiguous_json TEXT,            -- [{player_id, name, character, reason}] BEFORE suppression
+    unmatched_json TEXT,            -- [{player_id, name, character, reason}] BEFORE suppression
+    response_json TEXT,             -- the JSON body actually returned to the browser
+    model TEXT,
+    prompt_text TEXT,               -- the exact prompt sent with the photo
+    response_id TEXT,               -- Anthropic message id
+    request_id TEXT,                -- Anthropic request id (success or API error)
+    stop_reason TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    response_text TEXT,             -- the model's literal text output
+    error_text TEXT,                -- 'extraction_error' only: the exception message
+    image BLOB,                     -- the exact photo read; NULLed beyond the newest N rows
+    mime_type TEXT NOT NULL,
+    image_sha256 TEXT NOT NULL,     -- kept after `image` is NULLed, so the photo can still be
+    image_bytes INTEGER NOT NULL    -- matched against cup_photos / a backup
+);

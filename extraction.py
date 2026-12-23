@@ -123,16 +123,37 @@ def extraction_enabled():
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
 
-def extract_standings(image_b64, media_type, edition=None):
+def _response_text(response):
+    """The model's literal text output (the JSON it wrote), or None."""
+    parts = [
+        getattr(block, "text", None)
+        for block in (getattr(response, "content", None) or [])
+    ]
+    parts = [p for p in parts if isinstance(p, str)]
+    return "".join(parts) if parts else None
+
+
+def extract_standings(image_b64, media_type, edition=None, meta=None):
     """Extract standings rows from a base64-encoded photo. Returns a Standings.
 
     edition ("wii" / "mk8dx" / None) selects the prompt's description of the
     human-vs-CPU visual cue so it can be specific to the screen we expect.
 
+    meta: optional dict, filled in for debugging (the /extract-scores failure
+    log): model and prompt_text before the call, then response_id, stop_reason,
+    input_tokens, output_tokens and response_text from the response, or
+    request_id / status_code when the API call fails. Filled even when this
+    raises, so a failed call is still diagnosable. Never holds the key or
+    headers.
+
     Raises ExtractionError on any API failure (network, timeout, rate limit,
     unparsable response) so callers can turn it into a clean 502.
     """
     prompt = build_extraction_prompt(edition)
+    if meta is None:
+        meta = {}
+    meta["model"] = EXTRACTION_MODEL
+    meta["prompt_text"] = prompt
     client = anthropic.Anthropic()
     try:
         response = client.messages.parse(
@@ -157,7 +178,16 @@ def extract_standings(image_b64, media_type, edition=None):
             output_format=Standings,
         )
     except anthropic.APIError as e:
+        meta["request_id"] = getattr(e, "request_id", None)
+        meta["status_code"] = getattr(e, "status_code", None)
         raise ExtractionError(f"Claude API call failed: {e}") from e
+    usage = getattr(response, "usage", None)
+    meta["response_id"] = getattr(response, "id", None)
+    meta["request_id"] = getattr(response, "_request_id", None)
+    meta["stop_reason"] = getattr(response, "stop_reason", None)
+    meta["input_tokens"] = getattr(usage, "input_tokens", None)
+    meta["output_tokens"] = getattr(usage, "output_tokens", None)
+    meta["response_text"] = _response_text(response)
     standings = response.parsed_output
     if standings is None:
         raise ExtractionError("model response did not match the standings schema")
