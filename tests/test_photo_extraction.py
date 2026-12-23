@@ -206,7 +206,7 @@ def test_cpu_sharing_human_character_is_ignored(client, api_key, monkeypatch):
     # The bug this feature fixes: a human on Yoshi (highlighted) plus a CPU
     # Yoshi (not highlighted). Pre-highlight this was ambiguous; now the human
     # matches cleanly and the CPU Yoshi is dropped.
-    players_with_characters(client, [("Lizzy", "Yoshi", None)])
+    players_with_characters(client, [("Alice", "Yoshi", None)])
     cup_id = _start_session(client, [1])
     monkeypatch.setattr(
         app_module,
@@ -250,26 +250,26 @@ def test_two_humans_sharing_character_stay_ambiguous(client, api_key, monkeypatc
 
 
 def test_off_character_human_not_auto_filled_from_cpu_row(client, api_key, monkeypatch):
-    # Real cup-56 case: Graham defaults to Toad, but Toad is a CPU on screen
-    # (non-highlighted, 33 pts) while he actually played a highlighted Dry
-    # Bowser (10 pts). With OTHER rows highlighted, his Toad default must NOT
-    # be auto-filled from the CPU Toad row — he's left blank to pick manually.
-    players_with_characters(client, [("Graham", "Toad", None), ("Lizzy", "Yoshi", None)])
+    # From a real cup: Alice was last matched to Toad, but Toad is a CPU on
+    # screen (non-highlighted, 33 pts) while she actually played a highlighted
+    # Dry Bowser (10 pts). With OTHER rows highlighted, she must NOT get the CPU
+    # Toad row: she's left blank to pick manually.
+    players_with_characters(client, [("Alice", "Toad", None), ("Bob", "Yoshi", None)])
     cup_id = _start_session(client, [1, 2])
     monkeypatch.setattr(
         app_module,
         "extract_standings",
         _fake_rows(
-            (1, "Yoshi", 55, True),       # Lizzy, human
-            (2, "Dry Bowser", 10, True),  # Graham actually played this (off-char)
+            (1, "Yoshi", 55, True),       # Bob, human
+            (2, "Dry Bowser", 10, True),  # Alice actually played this (off-char)
             (7, "Toad", 33, False),       # a CPU on a player's likely character
         ),
     )
     data = _post(client, cup_id=cup_id).get_json()
-    # Lizzy (player 2) auto-fills; Graham (player 1) is NOT given the CPU Toad's 33.
+    # Bob (player 2) auto-fills; Alice (player 1) is NOT given the CPU Toad's 33.
     assert data["scores"] == {"2": 55}
     assert 33 not in data["scores"].values()
-    assert data["unmatched_players"] == ["Graham"]
+    assert data["unmatched_players"] == ["Alice"]
 
 
 def test_two_highlighted_rows_one_character_are_ambiguous(client, api_key, monkeypatch):
