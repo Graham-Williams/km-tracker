@@ -4021,6 +4021,9 @@ def _extract_rate_limited(ip):
 # sha256 and size.
 PHOTO_LOG_IMAGE_OUTCOMES = ("unmatched", "extraction_error")
 PHOTO_MATCH_LOG_KEEP_IMAGES = 15
+# Rows are small (no photo), but not free either: older ones go, except the
+# ones a saved cup's photo_matches point at.
+PHOTO_READ_LOG_KEEP_ROWS = 1000
 
 _PHOTO_MATCH_LOG_COLUMNS = (
     "created_at", "outcome", "request_kind", "cup_id", "block", "photo_source",
@@ -4036,9 +4039,10 @@ _PHOTO_MATCH_LOG_COLUMNS = (
 def _insert_photo_read(conn, record):
     """INSERT one read and drop the image from all but the newest
     PHOTO_MATCH_LOG_KEEP_IMAGES rows that hold one (counting only rows WITH an
-    image, so routine reads never push a useful photo out). Returns the row id.
-    Does not commit — the caller owns the transaction, so the insert and the
-    prune land together."""
+    image, so routine reads never push a useful photo out). Also delete reads
+    beyond the newest PHOTO_READ_LOG_KEEP_ROWS that no saved cup's
+    photo_matches refer to. Returns the row id. Does not commit — the caller
+    owns the transaction, so the insert and the prunes land together."""
     read_id = conn.execute(
         f"INSERT INTO photo_match_failures ({', '.join(_PHOTO_MATCH_LOG_COLUMNS)}) "
         f"VALUES ({', '.join('?' * len(_PHOTO_MATCH_LOG_COLUMNS))})",
@@ -4050,6 +4054,12 @@ def _insert_photo_read(conn, record):
         "(SELECT id FROM photo_match_failures WHERE image IS NOT NULL "
         "ORDER BY id DESC LIMIT ?)",
         (PHOTO_MATCH_LOG_KEEP_IMAGES,),
+    )
+    conn.execute(
+        "DELETE FROM photo_match_failures WHERE id NOT IN "
+        "(SELECT id FROM photo_match_failures ORDER BY id DESC LIMIT ?) "
+        "AND id NOT IN (SELECT read_id FROM photo_matches)",
+        (PHOTO_READ_LOG_KEEP_ROWS,),
     )
     return read_id
 
@@ -4255,16 +4265,20 @@ def _insert_photo_matches(conn, cup, entries, player_ids):
         if not (isinstance(reason, str) and reason in PRESELECT_REASONS):
             reason = None
         row = rows[row_index]
-        conn.execute(
-            "INSERT INTO photo_matches (created_at, cup_id, player_id, edition, block, "
-            "read_id, row_index, character, position, points, preselected_row_index, "
-            "preselect_reason, changed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                created_at, cup["id"], player_id, edition, block, read_id, row_index,
-                row["character"], row["position"], row["points"], guess, reason,
-                guess is not None and guess != row_index,
-            ),
-        )
+        try:
+            conn.execute(
+                "INSERT INTO photo_matches (created_at, cup_id, player_id, edition, block, "
+                "read_id, row_index, character, position, points, preselected_row_index, "
+                "preselect_reason, changed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    created_at, cup["id"], player_id, edition, block, read_id, row_index,
+                    row["character"], row["position"], row["points"], guess, reason,
+                    guess is not None and guess != row_index,
+                ),
+            )
+        except (OverflowError, UnicodeEncodeError):
+            # A misread value SQLite can't hold. Only this player loses out.
+            app.logger.warning("Skipped an unstorable photo match")
 
 
 def record_photo_matches(conn, cup, entries, player_ids):
@@ -4275,8 +4289,11 @@ def record_photo_matches(conn, cup, entries, player_ids):
     The browser is trusted only for WHICH row of WHICH logged read each player
     took; the character, position and points come from the read's own logged
     rows, and the read must belong to this cup, block and console. An entry
-    that fails any check is skipped. NEVER raises and never blocks the save: a
-    problem here is rolled back on its own savepoint and the cup still lands.
+    that fails any check is skipped. A problem here is rolled back on its own
+    savepoint and the cup still lands. The one exception: a disk-level error
+    (disk full, I/O) can make SQLite roll back the WHOLE transaction, scores
+    included, and that has to raise, or the route would report a cup that was
+    never saved.
     """
     if not entries:
         return
@@ -4291,6 +4308,8 @@ def record_photo_matches(conn, cup, entries, player_ids):
             conn.execute("RELEASE photo_matches")
     except Exception:
         app.logger.exception("Could not record photo matches")
+        if not conn.in_transaction:
+            raise
 
 
 @app.route("/extract-scores", methods=["POST"])

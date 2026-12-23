@@ -123,7 +123,8 @@ CREATE INDEX IF NOT EXISTS idx_photo_matches_player
 -- to the browser as read_id, and record_photo_matches reads raw_rows_json back
 -- when the cup is saved; otherwise only scripts/photo_match_failures.py reads
 -- it. Write-once, never updated except to NULL `image` beyond the newest
--- PHOTO_MATCH_LOG_KEEP_IMAGES rows that hold one. No foreign keys on purpose:
+-- PHOTO_MATCH_LOG_KEEP_IMAGES rows that hold one, and deleted beyond the newest
+-- PHOTO_READ_LOG_KEEP_ROWS unless photo_matches refers to the read. No foreign keys on purpose:
 -- the log must survive player deletion and outlive whatever it describes.
 CREATE TABLE IF NOT EXISTS photo_match_failures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

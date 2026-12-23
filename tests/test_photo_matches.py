@@ -10,6 +10,7 @@ The Claude API is never called: app.extract_standings is monkeypatched.
 
 import base64
 import json
+import sqlite3
 
 import pytest
 
@@ -352,6 +353,48 @@ def test_a_write_problem_rolls_back_the_trace_only(client, monkeypatch):
     assert _matches() == []
 
 
+def test_a_disk_error_that_undoes_the_cup_is_not_reported_as_saved(client, monkeypatch):
+    """SQLite answers a full disk by rolling back the whole transaction, the
+    scores with it, not just the savepoint."""
+    cup_id = _start(client)
+    read = _read(client, monkeypatch, *ROWS, cup_id=cup_id)
+
+    def disk_full(conn, *args):
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count = {pages}")
+        conn.execute("UPDATE cups SET notes = ?", ("z" * 500_000,))
+
+    monkeypatch.setattr(app_module, "_insert_photo_matches", disk_full)
+    with pytest.raises(sqlite3.OperationalError):
+        _save(client, cup_id, [_entry(1, read["read_id"], 0)])
+    conn = get_connection()
+    assert conn.execute("SELECT status FROM cups WHERE id = ?", (cup_id,)).fetchone()[0] == "in_progress"
+    assert conn.execute("SELECT COUNT(*) FROM scores WHERE cup_id = ?", (cup_id,)).fetchone()[0] == 0
+    conn.close()
+
+
+@pytest.mark.parametrize("bad", [("Toad", 2**70, True), ("\ud800", 50, True)])
+def test_a_row_the_db_cannot_hold_costs_only_that_match(client, monkeypatch, bad):
+    cup_id = _start(client)
+    read = _read(client, monkeypatch, bad, ROWS[0], cup_id=cup_id)
+    assert _save(client, cup_id, [
+        _entry(1, read["read_id"], 0), _entry(2, read["read_id"], 1)]) == SAVED
+    assert [(m["player_id"], m["character"]) for m in _matches()] == [(2, "Funky Kong")]
+
+
+def test_the_read_log_keeps_the_newest_and_the_ones_cups_refer_to(client, monkeypatch):
+    monkeypatch.setattr(app_module, "PHOTO_READ_LOG_KEEP_ROWS", 2)
+    cup_id = _start(client)
+    used = _read(client, monkeypatch, *ROWS, cup_id=cup_id)["read_id"]
+    _save(client, cup_id, [_entry(1, used, 0)])
+    later = [_read(client, monkeypatch, *ROWS, edition="wii", player_ids=[1, 2])["read_id"]
+             for _ in range(4)]
+    conn = get_connection()
+    kept = [r["id"] for r in conn.execute("SELECT id FROM photo_match_failures ORDER BY id")]
+    conn.close()
+    assert kept == [used] + later[-2:]
+
+
 def test_a_matched_player_can_still_be_deleted(client, monkeypatch):
     """photo_matches has no foreign keys: history must not pin a player."""
     create_player(client, "Alice")
@@ -437,9 +480,36 @@ def test_the_script_shows_guess_against_final_and_lists_corrections(client, monk
         "player_id": 1, "name": "Alice", "preselected_row_index": 1,
         "preselected_character": "Toad", "preselect_reason": "likely_character",
         "final_row_index": 0, "final_character": "Funky Kong", "final_points": 60,
-        "corrected": True}
+        "saved_score": 60, "corrected": True}
     assert (bob["preselected_row_index"], bob["final_character"], bob["corrected"]) == (
         None, "Toad", False)
+
+
+def test_the_script_shows_a_typed_score_next_to_the_rows_points(client, monkeypatch, capsys):
+    """Right row, misread digits: the read is worth a look."""
+    players_with_characters(client, [("Alice", "Funky Kong", None), ("Bob", "Toad", None)])
+    cup_id = _start(client)
+    read = _read(client, monkeypatch, *ROWS, cup_id=cup_id)["read_id"]
+    _save(client, cup_id, [_entry(1, read, 0, guess=0), _entry(2, read, 1, guess=1)], scores=(58, 50))
+    assert _script() == 0
+    listed = capsys.readouterr().out
+    assert "Alice: Funky Kong (row 0) -> Funky Kong (row 0), photo 60, saved 58" in listed
+    assert "Bob" not in listed
+    assert _script("--show", str(read)) == 0
+    alice, bob = json.loads(capsys.readouterr().out)["matches"]
+    assert (alice["final_points"], alice["saved_score"], alice["corrected"]) == (60, 58, False)
+    assert (bob["final_points"], bob["saved_score"]) == (50, 50)
+
+
+def test_the_script_compares_each_half_of_a_mixed_cup(client, monkeypatch, capsys):
+    cup_id, reads = _mixed_with_reads(client, monkeypatch)
+    _save(client, cup_id, [
+        _entry(1, reads[1], 0, block=1), _entry(1, reads[2], 1, block=2)],
+        scores=(79, 80), blocks=[(60, 19), (50, 30)])
+    for block, saved in ((1, 60), (2, 19)):
+        assert _script("--show", str(reads[block])) == 0
+        (match,) = json.loads(capsys.readouterr().out)["matches"]
+        assert match["saved_score"] == saved
 
 
 def test_the_script_keeps_control_characters_out_of_the_terminal(client, monkeypatch, capsys):

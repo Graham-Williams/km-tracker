@@ -5,7 +5,8 @@
 saving the cup records which row each player ended up with (photo_matches). By
 default this lists the reads worth a look: the matcher left someone blank for a
 reason other than having no recent character, the model call failed, or a person
-changed what the page had pre-selected. This script is read-only.
+changed what the page had pre-selected or the score of the row they picked. This
+script is read-only.
 
 Usage:
     python scripts/photo_match_failures.py               # newest 20 worth a look
@@ -37,6 +38,17 @@ from db import get_connection, get_db_path  # noqa: E402
 JSON_COLUMNS = (
     "players_json", "raw_rows_json", "matched_json", "ambiguous_json",
     "unmatched_json", "response_json",
+)
+
+
+# The saved score to hold against a matched row's points: that console's half on
+# a mixed cup, else the cup score.
+SAVED_SCORE_SQL = (
+    "CASE m.block WHEN 1 THEN s.block1_score WHEN 2 THEN s.block2_score ELSE s.score END"
+)
+MATCHES_WITH_SCORES_SQL = (
+    "FROM photo_matches m LEFT JOIN scores s "
+    "ON s.cup_id = m.cup_id AND s.player_id = m.player_id"
 )
 
 
@@ -81,10 +93,14 @@ def confirmed_matches(conn, row):
             "final_row_index": m["row_index"],
             "final_character": m["character"],
             "final_points": m["points"],
+            # What was saved for that screen; differs when the photo's digits
+            # were misread and the person typed the right ones.
+            "saved_score": m["saved_score"],
             "corrected": bool(m["changed"]),
         }
         for m in conn.execute(
-            "SELECT * FROM photo_matches WHERE read_id = ? ORDER BY id", (row["id"],)
+            f"SELECT m.*, {SAVED_SCORE_SQL} AS saved_score {MATCHES_WITH_SCORES_SQL} "
+            "WHERE m.read_id = ? ORDER BY m.id", (row["id"],)
         ).fetchall()
     ]
 
@@ -96,7 +112,14 @@ def _match_summary(match):
         else f"{match['preselected_character']} (row {match['preselected_row_index']})"
     )
     final = f"{match['final_character']} (row {match['final_row_index']})"
-    return f"{match['name']}: {guess} -> {final}"
+    summary = f"{match['name']}: {guess} -> {final}"
+    if _score_differs(match):
+        summary += f", photo {match['final_points']}, saved {match['saved_score']}"
+    return summary
+
+
+def _score_differs(match):
+    return match["saved_score"] not in (None, match["final_points"])
 
 
 def _cup_label(row):
@@ -119,7 +142,8 @@ def list_reads(conn, limit, include_routine=False):
         where = "WHERE outcome IN ('unmatched', 'extraction_error') "
         if _has_matches_table(conn):
             where += (
-                "OR id IN (SELECT read_id FROM photo_matches WHERE changed = 1) "
+                f"OR id IN (SELECT m.read_id {MATCHES_WITH_SCORES_SQL} "
+                f"WHERE m.changed = 1 OR m.points <> {SAVED_SCORE_SQL}) "
             )
     rows = conn.execute(
         "SELECT id, created_at, cup_id, block, outcome, players_json, raw_rows_json, "
@@ -137,7 +161,7 @@ def list_reads(conn, limit, include_routine=False):
             else _blank_players(row)
         ]
         matches = confirmed_matches(conn, row)
-        corrected = [m for m in matches if m["corrected"]]
+        corrected = [m for m in matches if m["corrected"] or _score_differs(m)]
         if corrected:
             details.append("corrected " + ", ".join(map(_match_summary, corrected)))
         elif matches:
