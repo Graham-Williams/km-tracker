@@ -262,7 +262,7 @@ def test_off_character_human_not_auto_filled_from_cpu_row(client, api_key, monke
         _fake_rows(
             (1, "Yoshi", 55, True),       # Lizzy, human
             (2, "Dry Bowser", 10, True),  # Graham actually played this (off-char)
-            (7, "Toad", 33, False),       # a CPU on Graham's default character
+            (7, "Toad", 33, False),       # a CPU on a player's likely character
         ),
     )
     data = _post(client, cup_id=cup_id).get_json()

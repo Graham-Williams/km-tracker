@@ -83,11 +83,6 @@ ROSTER = [
     ("Ivan", True, 0),
 ]
 
-# The same roster without the two single-word 30-character names. Used only for
-# the pure-cup completion page, which wraps a spaced name but not an unbroken
-# one (see the note on OTHER_PAGES).
-BREAKABLE_ROSTER = [r for r in ROSTER if " " in r[0] or len(r[0]) < NAME_LIMIT]
-
 LONG_NOTES = "Notes that run on for a while to fill the width of the card. " * 3
 # Bets are free text, so they get a long unbroken token (a pasted URL, a row of
 # !!!) as well as line breaks: neither may widen the race page or history.
@@ -575,10 +570,9 @@ def _page_session_new(db):
     return "/cup-session/new"
 
 
-def _session_page(edition, races, first_edition=None, complete=False,
-                  roster=ROSTER):
+def _session_page(edition, races, first_edition=None, complete=False):
     def build(db):
-        players = _seed_players(db, roster)
+        players = _seed_players(db)
         cup_id = _seed_session(db, players, edition, races, first_edition)
         return f"/cup-session/{cup_id}" + ("/complete" if complete else "")
     return build
@@ -590,11 +584,9 @@ def _page_line_finder(db):
     return "/line-finder"
 
 
-# Two things are deliberately not asserted here; both are known gaps left
-# outside the scope of the cup-form fix:
-# - The pure-cup completion page is seeded with BREAKABLE_ROSTER: a single-word
-#   30-character name still widens that page.
-# - Control font sizes are asserted on the two cup forms and the race page only.
+# Known gap: control font sizes are asserted on the two cup forms, the race page
+# and the guided cup finish only. The finish's later steps are measured in
+# test_cup_finish.py; what loads here is its photo step.
 OTHER_PAGES = {
     "home": _page_home,
     "players": _page_players,
@@ -607,10 +599,8 @@ OTHER_PAGES = {
     "session-bets": lambda db: _session_page("wii", 0)(db) + "/bets",
     "session-race-switch": _session_page("mk8dx", 1),
     "session-race-mixed": _session_page("mixed", 2, "wii"),
-    "session-complete-wii": _session_page(
-        "wii", 4, complete=True, roster=BREAKABLE_ROSTER),
-    "session-complete-switch": _session_page(
-        "mk8dx", 4, complete=True, roster=BREAKABLE_ROSTER),
+    "session-complete-wii": _session_page("wii", 4, complete=True),
+    "session-complete-switch": _session_page("mk8dx", 4, complete=True),
     "session-complete-mixed": _session_page("mixed", 4, "mk8dx", complete=True),
     "line-finder": _page_line_finder,
 }

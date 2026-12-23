@@ -22,6 +22,7 @@ synthetic byte string.
 """
 
 import base64
+import json
 
 import pytest
 
@@ -29,7 +30,7 @@ import app as appmod
 from app import MAX_RACES, RACES_PER_BLOCK, block_edition
 from db import get_connection
 from helpers import players_with_characters
-from maps import MIXED_EDITION, other_edition
+from maps import MIXED_EDITION, edition_label, other_edition
 from test_cup_session import _create_session, _setup_players
 from test_mixed_cups import _fix_flip, _play_half
 
@@ -391,19 +392,20 @@ def test_pure_cups_store_null_blocks_even_when_blocks_are_posted(client, edition
     ]
 
 
+def _consoles(page):
+    """The scoreboards the page asks photos of, as handed to cup_finish.js."""
+    return json.loads(page.split("consoles: ")[1].split(",\n")[0])
+
+
 @pytest.mark.parametrize("edition", ["wii", "mk8dx"])
 def test_pure_completion_page_has_no_block_inputs(client, edition):
     _start_pure(client, edition)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
     assert "block1_scores[]" not in page
     assert "block2_scores[]" not in page
-    # The original single-photo panel, unchanged — including the hidden fields
-    # that carry the photo on the form.
-    assert 'id="photo-score"' in page
-    assert 'id="photo-blocks"' not in page
+    # The photo rides on the form, and there is one blockless screen to read.
     assert 'name="photo_data"' in page
-    assert "initPhotoScore(" in page
-    assert "initBlockPhoto(" not in page
+    assert _consoles(page) == [{"block": None, "label": edition_label(edition)}]
 
 
 def test_manual_cup_create_ignores_block_arrays(client):
@@ -452,34 +454,6 @@ def test_mixed_completion_page_shows_the_block_breakdown(client, monkeypatch):
     assert 'class="line-input"' not in page
 
 
-def test_mixed_row_is_marked_up_to_stack_at_phone_width(client, monkeypatch):
-    """Scores are entered on a phone at game night. Squeezed onto one line, a
-    mixed row's boxes collapsed to ~34px of usable space and a typed two-digit
-    score rendered INVISIBLE while the page scrolled sideways. The row now
-    stacks: the name owns line 1 and "A + B = Total" gets line 2. The hooks the
-    CSS hangs off (a `--mixed` modifier + a zero-height flex line-break) are
-    load-bearing, hence pinned here."""
-    _start_mixed(client, monkeypatch)
-    page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    assert 'class="score-row score-row--mixed"' in page
-    assert 'class="score-break"' in page
-    assert ".score-row--mixed { flex-wrap: wrap;" in page  # the styles themselves
-    # step="1" pairs with the client-side whole-number check: the server takes
-    # integers only, so a half-typed "2.5" must never total up as if it were 2.
-    assert page.count('step="1"') == 2 * 2  # two halves x two players
-
-
-def test_pure_cup_row_keeps_its_single_line_markup(client):
-    """Control: none of the stacking machinery leaks onto a pure cup's row."""
-    _start_pure(client, "wii")
-    page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    rows_section = page.split('id="score-rows"')[1].split('<div id="photo-score"')[0]
-    assert 'class="score-row"' in rows_section
-    assert "score-row--mixed" not in rows_section
-    assert "score-break" not in rows_section
-    assert 'step="1"' not in rows_section
-
-
 def test_mixed_completion_form_carries_no_photo_payload(client, monkeypatch):
     """Each photo POSTs on its own request. If the form ever regrew a photo
     field, two base64 photos could push the body past MAX_CONTENT_LENGTH and
@@ -488,10 +462,6 @@ def test_mixed_completion_form_carries_no_photo_payload(client, monkeypatch):
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
     assert 'name="photo_data"' not in page
     assert 'name="photo_mime"' not in page
-    assert 'id="photo-blocks"' in page
-    assert 'id="photo-block-1"' in page
-    assert 'id="photo-block-2"' in page
-    assert "initPhotoScore(" not in page
 
 
 def test_mixed_completion_ignores_a_smuggled_blockless_photo(client, monkeypatch):
@@ -568,25 +538,16 @@ def test_mixed_completion_page_replays_saved_blocks(client, monkeypatch):
     assert 'value="88"' in page
 
 
-def test_mixed_completion_panels_are_labelled_in_played_order(client, monkeypatch):
+def test_mixed_completion_consoles_come_in_played_order_with_their_saved_photos(client, monkeypatch):
     _start_mixed(client, monkeypatch, "mk8dx")
-    page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    panel1 = page.split('id="photo-block-1"')[1].split('id="photo-block-2"')[0]
-    panel2 = page.split('id="photo-block-2"')[1]
-    assert "Switch" in panel1 and "races 1–2" in panel1
-    assert "Wii" in panel2 and "races 3–4" in panel2
-
-
-def test_completed_mixed_cup_page_shows_saved_photo_state(client, monkeypatch):
-    _start_mixed(client, monkeypatch)
     _upload(client, 1, 1)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    panel1 = page.split('id="photo-block-1"')[1].split('id="photo-block-2"')[0]
-    panel2 = page.split('id="photo-block-2"')[1]
-    assert "photo saved ✓" in panel1
-    assert "Replace photo" in panel1
-    assert "photo saved ✓" not in panel2
-    assert "/cups/1/photo/1" in panel1
+    assert _consoles(page) == [
+        {"block": 1, "label": "Switch", "races": "races 1\u20132", "photoSaved": True,
+         "photoUrl": "/cups/1/photo/1"},
+        {"block": 2, "label": "Wii", "races": "races 3\u20134", "photoSaved": False,
+         "photoUrl": "/cups/1/photo/2"},
+    ]
 
 
 # =============================================================================

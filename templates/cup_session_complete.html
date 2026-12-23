@@ -1,110 +1,208 @@
 {% extends "base.html" %}
 
+{# The end-of-cup page. One plain form (scores, courses, date, bets, notes),
+   which static/js/cup_finish.js turns into steps: photo, one screen per player,
+   review. The steps only write into this form's own fields, so the POST is the
+   same either way, and if the script fails the plain form is what's left. #}
+{% set guided = cup.status == 'in_progress' %}
+
 {% block title %}Complete Cup — KM Tracker{% endblock %}
-{% block back %}<a class="back-link" href="/">← Home</a>{% endblock %}
-{% block heading %}Complete Cup{% endblock %}
-{% block subtitle %}<p class="page-subtitle">{{ cup_edition_label }} · Confirm courses, enter final scores, and submit the cup.</p>{% endblock %}
+{% block back %}<a class="back-link" id="finish-home" href="/">← Home</a>{% endblock %}
+{% block header %}
+<header class="page-header" id="plain-header">
+    <h1 class="page-title">Complete Cup</h1>
+    <p class="page-subtitle">{{ cup_edition_label }} · Enter final scores and save the cup.</p>
+</header>
+{% endblock %}
 
 {% block styles %}
 <style>
+    :root { --finish-warn: #fdf1d8; --finish-warn-text: #5c4310; }
+    @media (prefers-color-scheme: dark) {
+        :root { --finish-warn: #3a2f16; --finish-warn-text: #f2dcae; }
+    }
+    /* Hold the page until cup_finish.js has picked a step (or failed), so the
+       plain form never flashes up first. The inline script at the end of the
+       page always lifts this. */
+    .finish-loading .page { visibility: hidden; }
+
+    /* --- The plain form (script failed, or a cup that is already saved) --- */
     .race-list { list-style: none; }
     .race-item {
         display: flex; align-items: center; gap: var(--space-2);
         padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border);
     }
     .race-item:last-child { border-bottom: none; }
-    .race-item label {
-        min-width: 4.5rem; font-size: 0.9rem; color: var(--color-muted); margin: 0;
-    }
+    .race-item label { min-width: 4.5rem; color: var(--color-muted); }
     .race-item select { flex: 1; min-width: 0; }
-    .mixed-score-note { font-size: 0.85rem; margin-bottom: var(--space-2); }
-    .photo-half-warning {
-        font-size: 0.85rem; margin-bottom: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-        border: 1px solid var(--color-border); border-radius: var(--radius-sm);
-        background: var(--color-surface-2); color: var(--color-text);
-    }
-
     .score-row {
-        display: flex; align-items: center; gap: var(--space-2);
+        display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
         padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border);
     }
-    .score-row:last-child { border-bottom: none; }
-    .score-name { flex: 1; }
-    .score-place {
-        font-size: 0.85rem; color: var(--color-muted);
-        min-width: 3rem; text-align: right;
+    .score-name { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+    .score-row input[type="number"] { flex: 0 1 5rem; width: auto; min-width: 3.5rem; }
+    .score-row input[readonly] { background: var(--color-surface-2); color: var(--color-muted); }
+    .tb-wrapper { display: flex; align-items: center; gap: var(--space-1); }
+
+    /* --- Guided steps --- */
+    .guided.page { padding-bottom: 0; }
+    .guided #cup-form {
+        display: flex; flex-direction: column; gap: 0;
+        min-height: calc(100vh - var(--space-4)); min-height: calc(100dvh - var(--space-4));
     }
-    .score-input, .line-score-input { width: 5rem; }
-    /* Mixed cups: "Block A (Wii) + Block B (Switch) = Total" per player.
-       A mixed row carries THREE number boxes plus the name, the placement and
-       the tiebreaker — and the content column is capped at --content-width
-       (520px), so there is no viewport where all of that fits on one line with
-       a readable name. (Squeezed onto one line at phone width each box
-       collapsed to ~34px of usable space and a typed two-digit score rendered
-       INVISIBLE, while the row still pushed the page into horizontal scroll.)
-       So a mixed row always wraps onto two lines — name + placement, then
-       "A + B = Total" — and the three boxes keep a floor width instead of
-       shrinking below their own content. Deliberately NOT behind a width media
-       query: the constraint is the fixed content column, not the viewport, so
-       it holds at 390px and at 1400px alike.
-       Everything here is scoped to .score-row--mixed; a PURE cup's row is
-       untouched (one 5rem input, one line, exactly as before). */
-    .block-score-input { width: 4.5rem; }
-    /* Tighter column gap than a pure row: it buys the ~20px that keeps the
-       whole "A + B = Total" equation plus the TB checkbox on ONE line at
-       390px, and it reads better — the operators bind to their boxes. */
-    .score-row--mixed { flex-wrap: wrap; row-gap: var(--space-2); column-gap: var(--space-1); }
-    /* Zero-height full-width flex item = a forced line break after the name. */
-    .score-row--mixed .score-break { flex: 0 0 100%; height: 0; }
-    /* Wrap a long name rather than clipping it; it owns the whole first line. */
-    .score-row--mixed .score-name { min-width: 0; overflow-wrap: break-word; }
-    .score-row--mixed .score-place { min-width: 0; white-space: nowrap; }
-    .score-row--mixed .block-score-input,
-    .score-row--mixed .score-input {
-        /* Hold their designed width, shrink only as far as a still-legible box
-           (never below its own content, which is what made typed scores
-           invisible), never grow — growing to fill the line pushed the TB
-           checkbox onto a third row. Keep the 1rem font: under 16px iOS Safari
-           auto-zooms the page on focus. */
-        flex: 0 1 4.5rem; width: auto; min-width: 3.5rem;
+    .guided .flashes { margin-top: var(--space-2); padding-right: 48px; }
+    .finish-step { flex: 1; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .finish-step[hidden], .finish-step [hidden], .finish-bar[hidden] { display: none; }
+    /* Room on the right for the fixed theme button. */
+    .finish-bar {
+        display: flex; align-items: center; gap: var(--space-3);
+        min-height: 44px; margin-bottom: var(--space-3); padding-right: 52px;
     }
-    .score-row--mixed .block-op,
-    .score-row--mixed .tb-wrapper { flex: 0 0 auto; }
-    /* The console names are the longest text in the row; at the narrow end a
-       1rem placeholder clips to "Swit"/"Tota". Only the HINT shrinks — the
-       typed value stays 1rem. */
-    .score-row--mixed input::placeholder { font-size: 0.8rem; }
-    /* The spin buttons reserve ~13px of a 70px box for arrows nobody uses on a
-       phone (typing and the arrow keys are unaffected) — that reservation is
-       what clipped "Switch" to "Switc". */
-    .score-row--mixed input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
-    .score-row--mixed input[type="number"]::-webkit-outer-spin-button,
-    .score-row--mixed input[type="number"]::-webkit-inner-spin-button {
-        -webkit-appearance: none; appearance: none; margin: 0;
+    .finish-bar .back-link { flex: none; display: inline-flex; align-items: center; min-height: 44px; margin: 0; }
+    .finish-bar .back-link[hidden] { display: none; }
+    .finish-back {
+        flex: none; min-height: 44px; min-width: 44px; padding: 0 var(--space-2) 0 0;
+        font: inherit; font-weight: 600; color: var(--color-muted);
+        background: none; border: 0; cursor: pointer;
     }
-    .score-input[readonly] { background: var(--color-surface-2); color: var(--color-muted); }
-    .block-op { color: var(--color-faint); font-size: 0.9rem; }
-    .block-legend {
-        font-size: 0.8rem; color: var(--color-muted); margin-bottom: var(--space-2);
+    .finish-dots { flex: 1; display: flex; gap: 6px; min-width: 0; }
+    .finish-dots i { flex: 1; height: 6px; border-radius: var(--radius-pill); background: var(--color-border-strong); }
+    .finish-dots i.on { background: var(--color-accent); }
+    .finish-title {
+        font-size: 2rem; line-height: 1.1; letter-spacing: -0.02em;
+        overflow-wrap: anywhere;
     }
-    .photo-block {
-        border: 1px solid var(--color-border); border-radius: var(--radius-md);
-        padding: var(--space-3); margin-bottom: var(--space-3);
+    .finish-title:focus { outline: none; }
+    .finish-count { color: var(--color-muted); }
+
+    /* The step's main action, in a bar stuck to the bottom of the viewport like
+       the race page's: sticky, so it settles in place at the end of the page
+       and never covers what's above it. Full-bleed over .page's padding. */
+    .finish-actions {
+        position: sticky; bottom: 0; z-index: 20; display: grid; gap: var(--space-2);
+        margin: auto calc(-1 * var(--space-4)) 0;
+        padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+        background: var(--color-surface); border-top: 1px solid var(--color-border);
     }
-    /* Three .btns (nowrap, min-width:auto) need more than a mixed panel's row
-       has at ANY width — unwrapped they hung outside the card and dragged the
-       page into horizontal scroll. Wrap instead. Scoped to .photo-block so the
-       pure-cup two-button row is untouched. */
-    .photo-block .field-row { flex-wrap: wrap; }
-    .photo-block .section-heading { margin-top: 0; }
-    .line-input { width: 4rem; text-align: center; color: var(--color-muted); }
-    .tb-wrapper {
-        display: flex; align-items: center; gap: var(--space-1);
-        font-size: 0.85rem; color: var(--color-muted); margin: 0;
+    .finish-big, .finish-second {
+        width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+        line-height: 1.2; border-radius: var(--radius-lg);
     }
-    .tb-wrapper input[type="checkbox"] { margin: 0; }
-    .tb-wrapper.disabled { opacity: 0.3; }
+    .finish-big { min-height: 62px; font-size: 1.25rem; font-weight: 700; }
+    .finish-big { transition: none; }
+    /* A phone keeps :hover on the spot last tapped, which is where the next
+       step's button appears; .btn:hover would leave it grey. */
+    .finish-big:hover { background: var(--color-accent-gradient); filter: none; }
+    .finish-big:disabled { opacity: 1; }
+    .finish-big:disabled:not(.is-settling) { background: var(--color-surface-2); color: var(--color-muted); box-shadow: none; }
+    .finish-second { min-height: 52px; }
+
+    .finish-snap {
+        flex: 1; min-height: 230px; width: 100%; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 14px;
+        font: inherit; font-size: 1.6rem; font-weight: 700; cursor: pointer;
+        color: var(--color-accent-contrast); background: var(--color-accent-gradient);
+        border: 0; border-radius: 24px;
+    }
+    .finish-snap:disabled { opacity: 0.55; cursor: default; }
+    .finish-has-photo .finish-snap { flex: 0 0 auto; min-height: 132px; }
+    .finish-has-photo .finish-snap svg { width: 48px; height: 48px; }
+    .finish-shot {
+        display: block; max-width: 100%; max-height: 42vh; margin: 0 auto;
+        border-radius: var(--radius-lg);
+    }
+    .finish-wait { display: flex; align-items: center; gap: var(--space-3); color: var(--color-muted); }
+    .finish-wait .photo-extract-spinner { flex: none; width: 22px; height: 22px; border-width: 3px; margin: 0; }
+
+    .finish-note {
+        padding: 10px 14px; border-radius: 12px; overflow-wrap: anywhere;
+        background: var(--finish-warn); color: var(--finish-warn-text);
+    }
+    .finish-note.calm { background: var(--color-surface-2); color: var(--color-muted); }
+
+    .finish-console { display: flex; flex-direction: column; gap: 14px; }
+    .finish-console + .finish-console { padding-top: 18px; border-top: 1px solid var(--color-border); }
+    .finish-console-name { font-size: 1.15rem; }
+    .finish-console-name span { color: var(--color-muted); font-weight: 400; font-size: 1rem; }
+    .finish-rows { display: grid; gap: var(--space-2); }
+    .finish-pick {
+        display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 54px;
+        padding: 6px 14px; font: inherit; text-align: left; cursor: pointer;
+        color: var(--color-text); background: var(--color-surface);
+        border: 2px solid var(--color-border-strong); border-radius: 12px;
+    }
+    .finish-pick .pos { flex: none; color: var(--color-muted); }
+    .finish-pick .who { flex: 1 1 0; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+    .finish-pick .holder { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow-wrap: anywhere; }
+    .finish-pick .pts { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .finish-pick[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-soft); }
+    .finish-pick:disabled { background: var(--color-surface-2); border-color: transparent; color: var(--color-muted); cursor: default; }
+    .finish-all { min-height: 52px; color: var(--color-accent); border: 2px solid var(--color-accent); }
+
+    .finish-nums { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+    .finish-nums.with-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+    .finish-nums .lab { display: block; margin-bottom: var(--space-1); font-size: 0.9rem; font-weight: 500; color: var(--color-muted); }
+    .finish-score {
+        height: 64px; padding: 0 var(--space-2); text-align: center;
+        font-size: 2.1rem !important; font-weight: 700;
+        border: 2px solid var(--color-border-strong) !important; border-radius: 12px !important;
+    }
+    .finish-stepper {
+        display: flex; height: 64px; overflow: hidden; background: var(--color-surface);
+        border: 2px solid var(--color-border-strong); border-radius: 12px;
+    }
+    .finish-stepper:focus-within { border-color: var(--color-accent); }
+    .finish-stepper button {
+        flex: none; width: 52px; font: inherit; font-size: 1.75rem; cursor: pointer;
+        color: var(--color-text); background: var(--color-surface-2); border: 0;
+    }
+    /* A number field can't show "+5", so the sign sits beside it. */
+    .finish-line-value {
+        flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center;
+        font-size: 1.6rem; font-weight: 700; color: var(--color-text); cursor: text;
+    }
+    .finish-line-value input[type="number"] {
+        width: 3ch; min-width: 0; min-height: 0; height: 100%; padding: 0; font: inherit;
+        text-align: left; color: inherit; background: none; border: 0; border-radius: 0; box-shadow: none;
+    }
+    .finish-step input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+    .finish-step input[type="number"]::-webkit-outer-spin-button,
+    .finish-step input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+    .finish-card {
+        display: flex; align-items: center; gap: var(--space-3); min-height: 56px;
+        padding: var(--space-3) 14px; background: var(--color-surface);
+        border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+    }
+    .finish-card span { flex: 1; color: var(--color-muted); }
+    .finish-card b { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+    #player-consoles { flex: none; }
+
+    .finish-result {
+        display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 72px;
+        padding: 10px 14px; font: inherit; text-align: left; cursor: pointer;
+        color: var(--color-text); background: var(--color-surface);
+        border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+    }
+    .finish-result .place { flex: none; min-width: 3.1rem; font-size: 1.1rem; font-weight: 700; color: var(--color-accent); white-space: nowrap; }
+    .finish-result .name { flex: 1 1 0; min-width: 0; font-size: 1.1rem; font-weight: 700; overflow-wrap: anywhere; }
+    .finish-result small { display: block; font-size: 0.875rem; font-weight: 400; color: var(--color-muted); }
+    .finish-result .total { flex: none; font-size: 1.75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .finish-result .edit { flex: none; font-size: 0.875rem; font-weight: 600; color: var(--color-accent); }
+    .finish-tie-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+    .finish-tie-buttons button {
+        flex: 1 1 auto; min-width: 0; min-height: 48px; padding: 0 10px; font: inherit; font-weight: 600;
+        overflow-wrap: anywhere; cursor: pointer; color: var(--color-text);
+        background: var(--color-surface); border: 2px solid var(--color-border-strong); border-radius: 12px;
+    }
+    .finish-tie-buttons button[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-soft); }
+    .finish-photo-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+    .finish-photo-line p { flex: 1 1 10rem; min-width: 0; color: var(--color-muted); }
+    .finish-photo-line .btn { flex: none; }
+
+    #finish-details { padding: 0 var(--space-4); }
+    #finish-details > summary { display: flex; align-items: center; min-height: 52px; font-weight: 600; cursor: pointer; }
+    #finish-details > div { display: flex; flex-direction: column; gap: var(--space-3); padding-bottom: var(--space-4); }
+    #cancel-cup-btn { align-self: center; }
 
     .modal-overlay {
         display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5);
@@ -120,192 +218,188 @@
     .modal p { margin-bottom: var(--space-4); color: var(--color-muted); }
     .modal-buttons { display: flex; gap: var(--space-2); justify-content: center; }
 </style>
+{% if guided %}<script>document.documentElement.classList.add("finish-loading");</script>{% endif %}
 {% endblock %}
 
 {% block content %}
-<form class="form card" method="post" action="{{ url_for('cup_session_submit', cup_id=cup.id) }}" id="cup-form">
-    <div class="field">
-        <label for="cup-date">Date</label>
-        <input type="datetime-local" name="date" id="cup-date">
-    </div>
-    <div class="field">
-        <label for="cup-notes">Notes</label>
-        <textarea name="notes" id="cup-notes" placeholder="Notes (optional)" rows="2">{{ cup.notes or '' }}</textarea>
-    </div>
-    <div class="field">
-        <label for="cup-bets">Bets</label>
-        <textarea name="bets" id="cup-bets" placeholder="Bets (optional)" rows="2">{{ cup.bets or '' }}</textarea>
-    </div>
-    <input type="hidden" name="tz_offset" id="tz-offset">
-
-    <div>
-        <div class="section-heading">Races</div>
-        <ul class="race-list">
-            {# Each race offers only ITS OWN console's track list — on a mixed
-               cup race 3's dropdown must not list Wii courses. #}
-            {% for choice in race_choices %}
-            <li class="race-item">
-                <label for="race-{{ choice.race_number }}">Race {{ choice.race_number }}{% if is_mixed %} ({{ choice.edition_label }}){% endif %}:</label>
-                <select name="race_{{ choice.race_number }}" id="race-{{ choice.race_number }}">
-                    {% for course in choice.courses %}
-                    <option value="{{ course }}" {% if course == choice.map %}selected{% endif %}>{{ course }} ({{ loop.index }})</option>
-                    {% endfor %}
-                </select>
-            </li>
-            {% endfor %}
-        </ul>
+{% if not guided %}
+<p class="flash flash-info">This cup is already saved. <a href="{{ url_for('edit_cup', cup_id=cup.id) }}">Edit it here</a> to change anything.</p>
+{% endif %}
+<form class="form" method="post" action="{{ url_for('cup_session_submit', cup_id=cup.id) }}" id="cup-form">
+    {% if guided %}
+    <div class="finish-bar" id="finish-bar" hidden>
+        <button type="button" class="finish-back" id="finish-back">← Back</button>
+        <div class="finish-dots" id="finish-dots" aria-hidden="true"></div>
     </div>
 
-    <div>
-        <div class="section-heading">Scores</div>
-        {% if is_mixed %}
-        <p class="muted mixed-score-note">
-            📸 Mixed cup — each console's scoreboard started from zero, so enter the two halves
-            separately and the total adds itself up.
-        </p>
-        <p class="block-legend">
-            <strong>{{ block_labels[1] }}</strong> (races 1–2) + <strong>{{ block_labels[2] }}</strong>
-            (races 3–4) = total. Either half can be typed by hand — a photo is never required.
-        </p>
-        {% endif %}
-        <div id="score-rows">
-        {# Lines are a Wii-only mechanic; Switch AND mixed cups are lineless.
-           `lines_on` comes from the route (cup_uses_lines) — do not re-derive it
-           from a game_edition string test here. #}
-        {% for player in players %}
-        {% set existing = existing_scores.get(player.player_id) %}
-        {% set show_line = player.has_line and lines_on %}
-        <div class="score-row{% if is_mixed %} score-row--mixed{% endif %}" data-player-id="{{ player.player_id }}" data-player-line="{{ player.line }}" data-has-line="{{ show_line|int }}">
-            <span class="score-name">{{ player.name }}</span>
-            <span class="score-place"></span>
-            <input type="hidden" name="player_ids[]" value="{{ player.player_id }}">
-            {% if is_mixed %}
-            {# Two consoles, two scoreboards that each started at zero: the halves
-               are entered separately and the TOTAL is calculated (readonly —
-               never `disabled`, or the browser wouldn't submit it and the
-               issue-#45 player/score misalignment guard would reject the form).
-               The server recomputes the sum anyway; this input is for the human
-               and for the placement/tiebreaker JS, which reads .score-input.
-
-               The empty span is a flex line-break: the three number boxes get
-               their own line, so the name never has to compete with them for
-               width (see .score-row--mixed in the styles above). #}
-            <span class="score-break" aria-hidden="true"></span>
-            <input type="number" name="block1_scores[]" class="block-score-input" data-block="1"
-                   min="0" max="9999" step="1" placeholder="{{ block_labels[1] }}"
-                   aria-label="{{ player.name }} — {{ block_labels[1] }} score (races 1–2)"
-                   {% if existing and existing.block1_score is not none %}value="{{ existing.block1_score }}"{% endif %}>
-            <span class="block-op" aria-hidden="true">+</span>
-            <input type="number" name="block2_scores[]" class="block-score-input" data-block="2"
-                   min="0" max="9999" step="1" placeholder="{{ block_labels[2] }}"
-                   aria-label="{{ player.name }} — {{ block_labels[2] }} score (races 3–4)"
-                   {% if existing and existing.block2_score is not none %}value="{{ existing.block2_score }}"{% endif %}>
-            <span class="block-op" aria-hidden="true">=</span>
-            <input type="number" name="scores[]" placeholder="Total" min="0" class="score-input" readonly
-                   aria-label="{{ player.name }} — total score"
-                   {% if existing %}value="{{ existing.score }}"{% endif %}>
-            {% else %}
-            <input type="number" name="scores[]" placeholder="{% if show_line %}Raw{% else %}Pts{% endif %}" min="0" class="score-input" {% if existing %}value="{{ existing.score }}"{% endif %}>
-            {% endif %}
-            {% if show_line %}
-            <input type="number" name="lines[]" value="{% if existing %}{{ existing.line }}{% else %}{{ player.line }}{% endif %}" class="line-input">
-            <input type="number" name="line_scores[]" placeholder="Line" class="line-score-input">
-            {% else %}
-            <input type="hidden" name="lines[]" value="0">
-            {% endif %}
-            <label class="tb-wrapper"><input type="checkbox" name="tiebreakers[]" value="{{ player.player_id }}" {% if existing and existing.won_tiebreaker %}checked{% endif %}> TB</label>
+    <section class="finish-step" id="step-photo" aria-labelledby="photo-title" hidden>
+        <div>
+            <h1 class="finish-title" id="photo-title" tabindex="-1"></h1>
+            <p class="muted" id="photo-hint"></p>
         </div>
-        {% endfor %}
-        </div>
-    </div>
-
-    {% if is_mixed %}
-    {# A mixed cup has TWO results screens, one per console, each starting from
-       zero — so it gets one photo panel per console block. Each panel writes
-       ONLY into its own block's inputs, and every photo is extracted against
-       ITS OWN console's edition (never 'mixed', never the other half's), which
-       is what keeps a player's other-console main from matching a CPU here.
-       Each photo POSTs on its own to /cups/<id>/photo/<block>, so this form
-       carries no photo payload at all — no 1 MB body, no attach/submit race. #}
-    <div id="photo-blocks">
-        <div class="section-heading">{% if photo_extraction_enabled %}Scores from photos{% else %}Attach photos{% endif %}</div>
-        <p class="photo-half-warning">
-            ⚠️ Two consoles, two scoreboards: the <strong>{{ first_console_label }}</strong> screen
-            started over at zero when you switched to <strong>{{ second_console_label }}</strong>.
-            Add a photo for either half, both, or neither — anything without a photo is just
-            typed in. Nothing is ever submitted for you.
-        </p>
-        {% for b in photo_blocks %}
-        <div class="photo-block" id="photo-block-{{ b }}" data-block="{{ b }}">
-            <div class="section-heading">
-                {{ block_labels[b] }} — {% if b == 1 %}races 1–2{% else %}races 3–4{% endif %}
-            </div>
-            <div class="field-row">
-                {# Buttons ship disabled; photo_score.js enables + wires them. If the
-                   script fails to load, the picker can't open — so a photo can never
-                   be picked without the guards in place. #}
-                <button type="button" class="btn btn-secondary" data-photo-input="photo-take-{{ b }}" disabled>Take photo</button>
-                <button type="button" class="btn btn-secondary" data-photo-input="photo-pick-{{ b }}" disabled>{% if block_photos[b] %}Replace photo{% else %}Upload photo{% endif %}</button>
-                {% if photo_extraction_enabled %}
-                <button type="button" class="btn btn-secondary photo-read-btn" {% if not block_photos[b] %}hidden{% endif %} disabled>Read scores</button>
-                {% endif %}
-            </div>
-            <input type="file" id="photo-take-{{ b }}" accept="image/*" capture="environment" hidden>
-            <input type="file" id="photo-pick-{{ b }}" accept="image/*" hidden>
-            <img class="photo-preview" alt="{{ block_labels[b] }} standings photo"
-                 {% if block_photos[b] %}src="{{ url_for('cup_block_photo', cup_id=cup.id, block=b) }}"{% endif %}
-                 style="max-width:160px; border-radius: var(--radius-sm); margin-top: var(--space-2);{% if not block_photos[b] %} display:none;{% endif %}">
-            <p class="photo-attach-status {% if block_photos[b] %}is-success{% endif %}" {% if not block_photos[b] %}hidden{% endif %}>{% if block_photos[b] %}{{ block_labels[b] }} photo saved ✓{% endif %}</p>
-            <p class="muted"><span class="photo-extract-spinner" hidden aria-hidden="true"></span><span class="photo-status"></span></p>
-            <p class="muted photo-notes"></p>
-            <div class="photo-mapping" hidden>
-                <div class="photo-mapping-title">Map each player to a row from the {{ block_labels[b] }} photo:</div>
-                <div class="photo-mapping-rows"></div>
-                <p class="photo-map-warning" hidden></p>
-                <p class="photo-map-unassigned" hidden></p>
-            </div>
-        </div>
-        {% endfor %}
-    </div>
-    {% else %}
-    <div id="photo-score">
-        <div class="section-heading">{% if photo_extraction_enabled %}Score from photo{% else %}Attach photo{% endif %}</div>
-        <div class="field-row">
-            {# Buttons ship disabled; photo_score.js enables + wires them. If the
-               script fails to load, the picker can't open — so a photo can never
-               be picked without the attach/submit guards in place. #}
-            <button type="button" class="btn btn-secondary" data-photo-input="photo-take" disabled>Take photo</button>
-            <button type="button" class="btn btn-secondary" data-photo-input="photo-pick" disabled>Upload photo</button>
-        </div>
+        <p class="finish-note" id="photo-error" role="alert" hidden></p>
+        <img class="finish-shot" id="photo-current" alt="" hidden>
+        <button type="button" class="finish-snap" id="photo-take-btn">
+            <svg width="84" height="84" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2.5L9 3.5h6L16.5 6H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span id="photo-take-label">Take photo</span>
+        </button>
+        <div class="finish-wait" role="status"><span class="photo-extract-spinner" id="photo-spinner" hidden aria-hidden="true"></span><span id="photo-progress"></span></div>
         <input type="file" id="photo-take" accept="image/*" capture="environment" hidden>
         <input type="file" id="photo-pick" accept="image/*" hidden>
-        <input type="hidden" name="photo_data" id="photo-data">
-        <input type="hidden" name="photo_mime" id="photo-mime">
-        <img class="photo-preview" alt="Standings photo preview" style="display:none; max-width:160px; border-radius: var(--radius-sm); margin-top: var(--space-2);">
-        <p class="photo-attach-status" hidden></p>
-        <p class="muted"><span class="photo-extract-spinner" hidden aria-hidden="true"></span><span class="photo-status"></span></p>
-        <p class="muted photo-notes"></p>
-        <div class="photo-mapping" hidden>
-            <div class="photo-mapping-title">Map each player to a highlighted row from the photo:</div>
-            <div class="photo-mapping-rows"></div>
-            <p class="photo-map-warning" hidden></p>
-            <p class="photo-map-unassigned" hidden></p>
+        <div class="finish-actions">
+            <button type="button" class="btn btn-primary finish-big" id="photo-keep-btn" hidden></button>
+            <button type="button" class="btn btn-secondary finish-second" id="photo-pick-btn">Choose from library</button>
+            <button type="button" class="btn btn-secondary finish-second" id="photo-skip-btn">Skip, I’ll type the scores</button>
         </div>
-    </div>
+    </section>
+
+    <section class="finish-step" id="step-reading" aria-labelledby="reading-title" hidden>
+        <h1 class="finish-title" id="reading-title" tabindex="-1">Reading the scores</h1>
+        <div class="finish-wait" role="status">
+            <span class="photo-extract-spinner" aria-hidden="true"></span>
+            <p>This takes a few seconds. The photo is saved with the cup.</p>
+        </div>
+        <div id="reading-shots" class="finish-rows"></div>
+        <div class="finish-actions">
+            <button type="button" class="btn btn-secondary finish-second" id="reading-type-btn">Type them instead</button>
+        </div>
+    </section>
+
+    <section class="finish-step" id="step-player" aria-labelledby="player-name" hidden>
+        <div>
+            <p class="finish-count" id="player-count"></p>
+            <h1 class="finish-title" id="player-name" tabindex="-1"></h1>
+        </div>
+        <p class="finish-note" id="player-note" role="status" hidden></p>
+        <div id="player-consoles" class="finish-step"></div>
+        <div class="finish-card" id="player-total-card">
+            <span id="player-total-label"></span><b id="player-total" aria-live="polite"></b>
+        </div>
+        <p class="muted" id="player-hint" hidden></p>
+        <div class="finish-actions">
+            <button type="button" class="btn btn-primary finish-big" id="player-next"></button>
+        </div>
+    </section>
     {% endif %}
 
-    {# Client-side submit rejections land here, right above the button, so the
-       reason is visible on a phone without scrolling back to the rows. #}
-    <p class="photo-attach-status" id="submit-warning" role="alert" hidden></p>
-    <div class="field-row">
-        <button type="submit" class="btn btn-primary">Submit Cup</button>
-        {% if cup.status == 'in_progress' %}
-        <button type="button" class="btn btn-danger" onclick="document.getElementById('cancel-modal').classList.add('active')">Cancel Cup</button>
+    <section class="finish-step" id="step-review">
+        {% if guided %}
+        <div id="review-guided" class="finish-step" style="flex: none" hidden>
+            <div>
+                <h1 class="finish-title" id="review-title" tabindex="-1">Look right?</h1>
+                <p class="muted">Tap anyone to change them.</p>
+            </div>
+            <div class="finish-rows" id="review-results"></div>
+            <div class="finish-rows" id="review-ties"></div>
+            <div class="finish-rows" id="review-photos"></div>
+        </div>
         {% endif %}
-    </div>
+
+        <div id="plain-scores" class="card">
+            {% if is_mixed %}
+            <p class="muted">
+                Mixed cup: each console’s scoreboard started from zero, so enter
+                <strong>{{ block_labels[1] }}</strong> (races 1–2) and
+                <strong>{{ block_labels[2] }}</strong> (races 3–4) separately. The total adds itself up.
+            </p>
+            {% endif %}
+            <div id="score-rows">
+            {# Lines are a Wii-only mechanic; Switch AND mixed cups are lineless.
+               `lines_on` comes from the route (cup_uses_lines) — do not re-derive
+               it from a game_edition string test here. #}
+            {% for player in players %}
+            {% set existing = existing_scores.get(player.player_id) %}
+            {% set show_line = player.has_line and lines_on %}
+            <div class="score-row" data-player-id="{{ player.player_id }}" data-has-line="{{ show_line|int }}">
+                <span class="score-name">{{ player.name }}</span>
+                <input type="hidden" name="player_ids[]" value="{{ player.player_id }}">
+                {% if is_mixed %}
+                {# The halves are entered separately and the TOTAL is calculated:
+                   readonly, never `disabled`, or the browser wouldn't submit it
+                   and the issue-#45 player/score misalignment guard would reject
+                   the form. The server recomputes the sum either way. #}
+                {% for b in photo_blocks %}
+                {% set half = existing['block%d_score' % b] if existing else none %}
+                <input type="number" name="block{{ b }}_scores[]" class="block-score-input" data-block="{{ b }}"
+                       min="0" step="1" placeholder="{{ block_labels[b] }}"
+                       aria-label="{{ player.name }} — {{ block_labels[b] }} score"
+                       {% if half is not none %}value="{{ half }}"{% endif %}>
+                {% endfor %}
+                <input type="number" name="scores[]" placeholder="Total" min="0" class="score-input" readonly
+                       aria-label="{{ player.name }} — total score"
+                       {% if existing %}value="{{ existing.score }}"{% endif %}>
+                {% else %}
+                <input type="number" name="scores[]" placeholder="Score" min="0" class="score-input"
+                       aria-label="{{ player.name }} — score"
+                       {% if existing %}value="{{ existing.score }}"{% endif %}>
+                {% endif %}
+                {% if show_line %}
+                <input type="number" name="lines[]" class="line-input" aria-label="{{ player.name }} — line"
+                       value="{% if existing %}{{ existing.line }}{% else %}{{ player.line }}{% endif %}">
+                {% else %}
+                <input type="hidden" name="lines[]" value="0">
+                {% endif %}
+                <label class="tb-wrapper"><input type="checkbox" name="tiebreakers[]" value="{{ player.player_id }}" {% if existing and existing.won_tiebreaker %}checked{% endif %}> Won tiebreaker</label>
+            </div>
+            {% endfor %}
+            </div>
+        </div>
+
+        {% if guided and not is_mixed %}
+        {# A mixed cup's photos each POST on their own to /cups/<id>/photo/<block>
+           (two won't fit under the 1 MB request cap), so only a pure cup's form
+           carries a photo. #}
+        <input type="hidden" name="photo_data" id="photo-data">
+        <input type="hidden" name="photo_mime" id="photo-mime">
+        {% endif %}
+        {# Which scoreboard row each player took, for the next cup's guesses and
+           for debugging. Never a source of scores; see record_photo_matches. #}
+        <input type="hidden" name="photo_matches" id="photo-matches">
+
+        {# Open for the plain form; the script closes it. #}
+        <details class="card" id="finish-details" open>
+            <summary>Courses, date, bets and notes</summary>
+            <div>
+                <ul class="race-list">
+                    {# Each race offers only ITS OWN console's track list — on a
+                       mixed cup race 3's dropdown must not list Wii courses. #}
+                    {% for choice in race_choices %}
+                    <li class="race-item">
+                        <label for="race-{{ choice.race_number }}">Race {{ choice.race_number }}{% if is_mixed %} ({{ choice.edition_label }}){% endif %}:</label>
+                        <select name="race_{{ choice.race_number }}" id="race-{{ choice.race_number }}">
+                            {% for course in choice.courses %}
+                            <option value="{{ course }}" {% if course == choice.map %}selected{% endif %}>{{ course }} ({{ loop.index }})</option>
+                            {% endfor %}
+                        </select>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <div class="field">
+                    <label for="cup-date">Date</label>
+                    <input type="datetime-local" name="date" id="cup-date">
+                </div>
+                <div class="field">
+                    <label for="cup-bets">Bets</label>
+                    <textarea name="bets" id="cup-bets" placeholder="Bets (optional)" rows="2">{{ cup.bets or '' }}</textarea>
+                </div>
+                <div class="field">
+                    <label for="cup-notes">Notes</label>
+                    <textarea name="notes" id="cup-notes" placeholder="Notes (optional)" rows="2">{{ cup.notes or '' }}</textarea>
+                </div>
+            </div>
+        </details>
+        <input type="hidden" name="tz_offset" id="tz-offset">
+
+        {% if guided %}
+        <button type="button" class="btn btn-danger" id="cancel-cup-btn" onclick="document.getElementById('cancel-modal').classList.add('active')">Cancel Cup</button>
+        <div class="finish-actions">
+            <button type="submit" class="btn btn-primary finish-big" id="save-cup-btn">Save cup</button>
+        </div>
+        {% endif %}
+    </section>
 </form>
 
-{% if cup.status == 'in_progress' %}
+{% if guided %}
 <div class="modal-overlay" id="cancel-modal">
     <div class="modal">
         <h3>Cancel Cup</h3>
@@ -320,7 +414,6 @@
 </div>
 {% endif %}
 
-<script src="{{ url_for('static', filename='js/photo_score.js') }}"></script>
 <script>
     // tz_offset is the offset AT THE ENTERED DATE, not today's (#118): a cup
     // dated across a DST change from today would otherwise shift an hour. A
@@ -338,391 +431,30 @@
     document.getElementById("cup-form").addEventListener("submit", function() {
         tzOffsetInput.value = offsetForEnteredDate();
     });
-
-    {% if is_mixed %}
-    // Mixed cup: one independent panel per console block. Each uploads its own
-    // photo (its own request — this form carries no photo payload) and fills
-    // ONLY its own block's inputs.
-    {% for b in photo_blocks %}
-    initBlockPhoto({
-        block: {{ b }},
-        cupId: {{ cup.id }},
-        label: {{ block_labels[b]|tojson }},
-        uploadUrl: "{{ url_for('upload_cup_block_photo', cup_id=cup.id, block=b) }}",
-        extractUrl: {% if photo_extraction_enabled %}"{{ url_for('extract_scores') }}"{% else %}null{% endif %}
-    });
-    {% endfor %}
-    {% else %}
-    initPhotoScore({
-        extractUrl: {% if photo_extraction_enabled %}"{{ url_for('extract_scores') }}"{% else %}null{% endif %},
-        getPayload: function () {
-            return { cup_id: {{ cup.id }} };
-        },
-        // The guard at the bottom of this page names each player whose score
-        // is blank; photo_score.js's all-empty check would show a second,
-        // vaguer message for the same submit.
-        ownsEmptyGuard: false
-    });
-    {% endif %}
-
-    function getLineValue(row) {
-        var lineInput = row.querySelector(".line-input");
-        if (!lineInput) return 0;
-        var val = lineInput.value.trim();
-        return val === "" ? 0 : parseInt(val, 10);
-    }
-
-    function syncLineScore(row) {
-        var rawInput = row.querySelector(".score-input");
-        var lineScoreInput = row.querySelector(".line-score-input");
-        if (!lineScoreInput) return;
-        var rawVal = rawInput.value.trim();
-        if (rawVal === "") {
-            lineScoreInput.value = "";
-        } else {
-            lineScoreInput.value = parseInt(rawVal, 10) + getLineValue(row);
-        }
-    }
-
-    function syncRawScore(row) {
-        var rawInput = row.querySelector(".score-input");
-        var lineScoreInput = row.querySelector(".line-score-input");
-        if (!lineScoreInput) return;
-        var lineScoreVal = lineScoreInput.value.trim();
-        if (lineScoreVal === "") {
-            rawInput.value = "";
-        } else {
-            rawInput.value = parseInt(lineScoreVal, 10) - getLineValue(row);
-        }
-    }
-
-    function getScoreGroups() {
-        var rows = document.querySelectorAll(".score-row");
-        var entries = [];
-        rows.forEach(function(row) {
-            var input = row.querySelector(".score-input");
-            var val = input.value.trim();
-            var lineVal = getLineValue(row);
-            var rawScore = val === "" ? null : parseInt(val, 10);
-            var lineScore = rawScore !== null ? rawScore + lineVal : null;
-            entries.push({ row: row, score: lineScore, rawScore: rawScore, playerId: row.dataset.playerId });
-        });
-        var scored = entries.filter(function(e) { return e.score !== null && !isNaN(e.score); });
-        var groups = {};
-        scored.forEach(function(e) {
-            if (!groups[e.score]) groups[e.score] = [];
-            groups[e.score].push(e);
-        });
-        return { entries: entries, scored: scored, groups: groups };
-    }
-
-    function updateTiebreakers() {
-        var data = getScoreGroups();
-        var groups = data.groups;
-        var tiedScores = {};
-        Object.keys(groups).forEach(function(score) {
-            if (groups[score].length > 1) tiedScores[score] = true;
-        });
-
-        var checkedByGroup = {};
-        document.querySelectorAll(".score-row").forEach(function(row) {
-            var cb = row.querySelector("input[type=checkbox]");
-            var input = row.querySelector(".score-input");
-            var val = input.value.trim();
-            var lineVal = getLineValue(row);
-            var lineScore = val === "" ? null : parseInt(val, 10) + lineVal;
-            if (cb.checked && lineScore !== null && tiedScores[lineScore]) {
-                checkedByGroup[String(lineScore)] = row.dataset.playerId;
-            }
-        });
-
-        document.querySelectorAll(".score-row").forEach(function(row) {
-            var cb = row.querySelector("input[type=checkbox]");
-            var wrapper = row.querySelector(".tb-wrapper");
-            var input = row.querySelector(".score-input");
-            var val = input.value.trim();
-            var lineVal = getLineValue(row);
-            var score = val === "" ? null : parseInt(val, 10) + lineVal;
-
-            if (score === null || !tiedScores[score]) {
-                cb.disabled = true;
-                cb.checked = false;
-                wrapper.classList.add("disabled");
-            } else if (checkedByGroup[String(score)] && checkedByGroup[String(score)] !== row.dataset.playerId) {
-                cb.disabled = true;
-                wrapper.classList.add("disabled");
-            } else {
-                cb.disabled = false;
-                wrapper.classList.remove("disabled");
-            }
-        });
-    }
-
-    function updatePlacements() {
-        var data = getScoreGroups();
-        var scored = data.scored;
-
-        var tbPids = new Set();
-        document.querySelectorAll("input[name='tiebreakers[]']:checked").forEach(function(cb) {
-            tbPids.add(cb.value);
-        });
-
-        scored.sort(function(a, b) {
-            if (b.score !== a.score) return b.score - a.score;
-            if (tbPids.has(a.playerId) && !tbPids.has(b.playerId)) return -1;
-            if (tbPids.has(b.playerId) && !tbPids.has(a.playerId)) return 1;
-            return 0;
-        });
-
-        for (var i = 0; i < scored.length; i++) {
-            if (i === 0) {
-                scored[i].rank = 1;
-            } else if (scored[i].score !== scored[i - 1].score) {
-                scored[i].rank = i + 1;
-            } else {
-                var prevIsTb = tbPids.has(scored[i - 1].playerId);
-                var curIsTb = tbPids.has(scored[i].playerId);
-                if (prevIsTb !== curIsTb) {
-                    scored[i].rank = i + 1;
-                } else {
-                    scored[i].rank = scored[i - 1].rank;
-                }
-            }
-        }
-
-        var placeCounts = {};
-        scored.forEach(function(e) {
-            placeCounts[e.rank] = (placeCounts[e.rank] || 0) + 1;
-        });
-        scored.forEach(function(e) {
-            e.tied = placeCounts[e.rank] > 1;
-            e.place = e.tied ? e.rank + placeCounts[e.rank] - 1 : e.rank;
-        });
-
-        function ordinal(n) {
-            var s = ["th", "st", "nd", "rd"];
-            var v = n % 100;
-            return n + (s[(v - 20) % 10] || s[v] || s[0]);
-        }
-        data.entries.forEach(function(e) {
-            e.row.querySelector(".score-place").textContent = "";
-        });
-        scored.forEach(function(e) {
-            var prefix = e.tied ? "T-" : "";
-            e.row.querySelector(".score-place").textContent = prefix + ordinal(e.place);
-        });
-
-        updateTiebreakers();
-    }
-
-    document.querySelectorAll(".score-row").forEach(function(row) {
-        var lineScoreInput = row.querySelector(".line-score-input");
-        var lineValInput = row.querySelector(".line-input");
-        row.querySelector(".score-input").addEventListener("input", function() {
-            syncLineScore(row);
-            updatePlacements();
-        });
-        if (lineScoreInput) {
-            lineScoreInput.addEventListener("input", function() {
-                syncRawScore(row);
-                updatePlacements();
-            });
-        }
-        if (lineValInput) {
-            lineValInput.addEventListener("input", function() {
-                syncLineScore(row);
-                updatePlacements();
-            });
-        }
-        row.querySelector("input[type=checkbox]").addEventListener("change", updatePlacements);
-    });
-
-    {% if is_mixed %}
-    // --- Mixed cups: the total is CALCULATED from the two console blocks ---
-    // The total input is readonly (never disabled — a disabled field isn't
-    // submitted, and the server's player/score alignment guard would then
-    // reject the whole form). It stays blank until BOTH halves are filled: a
-    // half-entered row must never look like a finished total, and the server
-    // rejects that shape rather than guessing the missing half.
-
-    // A half's value as the whole number the SERVER would accept, or null.
-    // parseInt() is wrong here twice over: it truncates ("1e3" -> 1, "2.5" -> 2)
-    // and so displayed a confident total for input the server then rejects —
-    // and a rejection redirects, discarding every number on the page. Anything
-    // that isn't a plain integer is treated as "not filled in yet".
-    function blockValue(input) {
-        var raw = input.value.trim();
-        if (raw === "") return null;
-        var num = input.valueAsNumber;
-        if (!Number.isInteger(num) || !/^[+-]?\d+$/.test(raw)) return null;
-        return num;
-    }
-
-    function syncBlockTotal(row) {
-        var totalInput = row.querySelector(".score-input");
-        if (!totalInput) return;
-        var blocks = row.querySelectorAll(".block-score-input");
-        var sum = 0;
-        var complete = blocks.length > 0;
-        blocks.forEach(function (input) {
-            var parsed = blockValue(input);
-            if (parsed === null) { complete = false; return; }
-            sum += parsed;
-        });
-        totalInput.value = complete ? sum : "";
-        // Dispatch a real input event so placements + tiebreakers recompute
-        // exactly as if the total had been typed.
-        totalInput.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-
-    document.querySelectorAll(".score-row").forEach(function (row) {
-        row.querySelectorAll(".block-score-input").forEach(function (input) {
-            input.addEventListener("input", function () { syncBlockTotal(row); });
-        });
-    });
-    {% endif %}
-
-    // --- Submit guard: every rostered player needs a score (issue #73) ---
-    // Mirrors the server-side rejections that would otherwise bounce the form
-    // — and a bounce REDIRECTS, so every number typed on the page is lost. The
-    // server stays authoritative; this names the blank rows, marks their
-    // inputs, and keeps the page. On a pure cup photo_score.js's own submit
-    // guard still runs first (pending photo, extraction in flight); it is told
-    // not to handle the empty case so exactly one message shows per submit.
-    (function () {
-        var form = document.getElementById("cup-form");
-        var warning = document.getElementById("submit-warning");
-        // The server's own prefix (MISSING_SCORES_MSG_PREFIX), injected so the
-        // two wordings can't drift; the names come from the rows.
-        var MISSING_PREFIX = {{ missing_scores_msg_prefix|tojson }};
-        {% if is_mixed %}
-        // Same sentence the server raises, injected from BLOCK_HALF_MISSING_MSG.
-        var HALF_ROW_MSG = {{ block_half_missing_msg|tojson }};
-        {% endif %}
-
-        function reject(e, msg) {
-            e.preventDefault();
-            warning.textContent = msg;
-            warning.classList.add("is-error");
-            warning.hidden = false;
-        }
-        function hideWarning() {
-            warning.hidden = true;
-            warning.textContent = "";
-            warning.classList.remove("is-error");
-        }
-        // "Alice", "Alice and Bob", "Alice, Bob and Carol" — the server's
-        // missing_scores_message, built from the same names it would use.
-        function joinNames(names) {
-            if (names.length === 1) return names[0];
-            return names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
-        }
-        // The inputs a blank row gets marked on: the two halves on a mixed
-        // row (its total is readonly, so marking it would point at a field
-        // the user can't type into), otherwise the score input itself.
-        function markableInputs(row) {
-            var halves = row.querySelectorAll(".block-score-input");
-            return halves.length ? halves : row.querySelectorAll(".score-input");
-        }
-        function markRow(row) {
-            markableInputs(row).forEach(function (input) {
-                input.classList.add("is-invalid");
-                input.setAttribute("aria-invalid", "true");
-            });
-        }
-        function unmarkRow(row) {
-            row.querySelectorAll(".is-invalid").forEach(function (input) {
-                input.classList.remove("is-invalid");
-                input.removeAttribute("aria-invalid");
-            });
-        }
-        // A row counts as blank when nothing has been entered for the player:
-        // on a mixed row that means both halves, since a half-filled row gets
-        // the more specific half-row message below (as it does on the server,
-        // which rejects a half row before it checks for missing players).
-        function rowIsBlank(row) {
-            var total = row.querySelector(".score-input");
-            if (!total || total.disabled || total.value.trim() !== "") return false;
-            var halves = row.querySelectorAll(".block-score-input");
-            for (var h = 0; h < halves.length; h++) {
-                if (halves[h].value.trim() !== "") return false;
-            }
-            return true;
-        }
-
-        form.addEventListener("submit", function (e) {
-            // Another guard (photo_score.js: downscale pending, extraction in
-            // flight) already blocked this submit with its own message.
-            if (e.defaultPrevented) return;
-            var rows = form.querySelectorAll(".score-row");
-            var missing = [];
-            var firstMarked = null;
-            rows.forEach(function (row) {
-                if (!rowIsBlank(row)) return;
-                missing.push(row.querySelector(".score-name").textContent.trim());
-                markRow(row);
-                if (!firstMarked) firstMarked = markableInputs(row)[0];
-            });
-            if (missing.length) {
-                reject(e, MISSING_PREFIX + joinNames(missing) + ".");
-                firstMarked.focus();
-                return;
-            }
-            {% if is_mixed %}
-            // A row with exactly ONE half filled: the server rejects it, and
-            // the total input stays blank. Without this a single mistyped
-            // half discards the whole form.
-            for (var r = 0; r < rows.length; r++) {
-                var halves = rows[r].querySelectorAll(".block-score-input");
-                var filled = 0;
-                var whole = 0;
-                for (var h = 0; h < halves.length; h++) {
-                    if (halves[h].value.trim() !== "") filled++;
-                    if (blockValue(halves[h]) !== null) whole++;
-                }
-                if (filled > 0 && filled < halves.length) {
-                    return reject(e, HALF_ROW_MSG);
-                }
-                // Typed, but not a whole number the server will take (e.g.
-                // "1e3", "2.5"). Its total is blank, so the server would
-                // bounce it to a redirect that throws the page away.
-                if (filled > 0 && whole < filled) {
-                    return reject(e, "Console scores must be whole numbers.");
-                }
-            }
-            {% endif %}
-            hideWarning();
-        });
-
-        // Entering a score clears the row's marks; the warning goes once no
-        // row is marked, so the message tracks what is still missing. A Wii
-        // row can be scored through its Line score column too (syncRawScore
-        // fills the raw score from it, and runs before this listener), so
-        // that field counts — but only once the row actually holds a score:
-        // a keystroke that leaves it blank (a lone "-" in a number field)
-        // must not clear the mark.
-        form.querySelectorAll(".score-row").forEach(function (row) {
-            row.querySelectorAll(".score-input, .block-score-input, .line-score-input").forEach(function (input) {
-                input.addEventListener("input", function () {
-                    if (rowIsBlank(row)) return;
-                    unmarkRow(row);
-                    // Rows are only ever marked by the missing-scores path,
-                    // so while any remain the warning holds that sentence:
-                    // rebuild it from the rows still marked (the half-row
-                    // message marks nothing and is left alone).
-                    var still = [];
-                    form.querySelectorAll(".score-row").forEach(function (r) {
-                        if (r.querySelector(".is-invalid")) {
-                            still.push(r.querySelector(".score-name").textContent.trim());
-                        }
-                    });
-                    if (!still.length) { hideWarning(); return; }
-                    warning.textContent = MISSING_PREFIX + joinNames(still) + ".";
-                });
-            });
-        });
-    })();
-
-    updatePlacements();
 </script>
+{% if guided %}
+<script src="{{ url_for('static', filename='js/photo_score.js') }}"></script>
+<script src="{{ url_for('static', filename='js/cup_finish.js') }}"></script>
+<script>
+    // Whatever happens in here, the page is shown again: as steps, or as the
+    // plain form if the script didn't load or threw.
+    try {
+        CupFinish.start({
+            cupId: {{ cup.id }},
+            mixed: {{ is_mixed|tojson }},
+            consoles: {{ consoles|tojson }},
+            extractUrl: {% if photo_extraction_enabled %}{{ url_for('extract_scores')|tojson }}{% else %}null{% endif %},
+            maxLine: {{ max_line }},
+            // The server's own sentences, so the two wordings can't drift.
+            missingPrefix: {{ missing_scores_msg_prefix|tojson }},
+            halfRowMsg: {{ block_half_missing_msg|tojson }}
+        });
+    } catch (e) {
+        if (window.console) console.error(e);
+        if (window.CupFinish) CupFinish.showPlainForm();
+    } finally {
+        document.documentElement.classList.remove("finish-loading");
+    }
+</script>
+{% endif %}
 {% endblock %}

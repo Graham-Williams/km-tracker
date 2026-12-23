@@ -2923,8 +2923,8 @@ def cup_session_complete(cup_id):
 
     # Compute before the connection closes.
     lines_on = cup_uses_lines(conn, cup_id)
-    # Which console blocks already have a photo (mixed cups only) — drives the
-    # "Saved ✓ / Replace" state and the preview in each block's panel.
+    # Which console blocks already have a photo (mixed cups only): the page
+    # reads those instead of asking for them again.
     block_photos = photo_blocks_for_cup(conn, cup_id)
     conn.close()
 
@@ -2940,9 +2940,25 @@ def cup_session_complete(cup_id):
         }
         for r in races
     ]
+    # The scoreboards to photograph, in played order: one per console on a mixed
+    # cup, else a single one with no block number.
+    if is_mixed_cup(cup):
+        consoles = [
+            {
+                "block": b,
+                "label": edition_label(block_edition(cup, b)),
+                "races": f"races {2 * b - 1}–{2 * b}",
+                "photoSaved": b in block_photos,
+                "photoUrl": url_for("cup_block_photo", cup_id=cup_id, block=b),
+            }
+            for b in PHOTO_BLOCKS
+        ]
+    else:
+        consoles = [{"block": None, "label": edition_label(cup["game_edition"])}]
     return render_template(
         "cup_session_complete.html",
         cup=cup,
+        consoles=consoles,
         players=players,
         races=races,
         race_choices=race_choices,
@@ -2950,22 +2966,15 @@ def cup_session_complete(cup_id):
             cup["game_edition"], row_value(cup, "first_edition")
         ),
         is_mixed=is_mixed_cup(cup),
-        # Which console's results screen is (and isn't) on display when the
-        # completion photo is taken — used by the mixed-cup photo warning.
-        first_console_label=edition_label(race_edition(cup, 1)),
-        second_console_label=edition_label(race_edition(cup, MAX_RACES)),
-        # Per-block console names IN PLAYED ORDER, so the score breakdown and
-        # the two photo panels are labelled with the real console rather than
-        # "half 1"/"half 2".
+        # Per-block console names IN PLAYED ORDER, so the two score boxes are
+        # labelled with the real console rather than "half 1"/"half 2".
         block_labels={b: edition_label(block_edition(cup, b)) for b in PHOTO_BLOCKS},
-        block_photos={b: b in block_photos for b in PHOTO_BLOCKS},
         photo_blocks=PHOTO_BLOCKS,
-        # The client-side submit guard mirrors the server's half-row rejection;
-        # it shows the SERVER's sentence so the two can never drift.
+        # The page mirrors the server's rejections with the SERVER's sentences,
+        # so the two can never drift.
         block_half_missing_msg=BLOCK_HALF_MISSING_MSG,
-        # The every-player-needs-a-score guard builds its sentence from this
-        # prefix plus the row names, so its wording matches the server's flash.
         missing_scores_msg_prefix=MISSING_SCORES_MSG_PREFIX,
+        max_line=MAX_LINE,
         lines_on=lines_on,
         existing_scores=existing_scores,
     )
