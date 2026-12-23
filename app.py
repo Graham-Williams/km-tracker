@@ -39,7 +39,13 @@ from flask import (
 from werkzeug.routing import IntegerConverter, ValidationError
 
 from db import get_connection, get_db_path, init_db
-from extraction import ExtractionError, extract_standings, extraction_enabled
+from extraction import (
+    EXTRACTION_MODEL,
+    ExtractionError,
+    build_extraction_prompt,
+    extract_standings,
+    extraction_enabled,
+)
 from line_finder import (
     DEFAULT_HALF_LIFE,
     MAX_HALF_LIFE,
@@ -3614,7 +3620,21 @@ def default_character_field(edition):
     return "default_character_wii" if edition == "wii" else "default_character_switch"
 
 
-def match_standings_to_players(rows, players, edition):
+# Why match_standings_to_players decided each player the way it did (its
+# `diagnostics`). The first two are fills; the rest leave the player blank.
+PHOTO_MATCH_REASONS = (
+    "matched_highlighted_row",      # exactly one highlighted row wears their character
+    "matched_unique_row",           # zero highlights anywhere; exactly one row wears it
+    "no_default_character",         # no default character for this edition
+    "character_shared_by_players",  # 2+ players main the same character
+    "multiple_highlighted_rows",    # 2+ highlighted rows wear it
+    "character_only_on_cpu_rows",   # rows are highlighted, but only CPU rows wear it
+    "character_not_on_screen",      # no row wears it at all
+    "multiple_rows_no_highlight",   # zero highlights anywhere; 2+ rows wear it
+)
+
+
+def match_standings_to_players(rows, players, edition, diagnostics=None):
     """Match extracted standings rows to players via their default characters.
 
     rows: extracted StandingsRow objects (position/character/points).
@@ -3628,8 +3648,29 @@ def match_standings_to_players(rows, players, edition):
       unmatched — player names with no default character for this edition, or
                   whose character isn't on the screen.
     Extracted rows claimed by no player (CPU racers) are ignored.
+
+    diagnostics: optional dict, filled with {player_id: {name, character,
+    outcome, reason[, row_index]}} for EVERY player — outcome is 'matched' /
+    'ambiguous' / 'unmatched', reason one of PHOTO_MATCH_REASONS, row_index the
+    index into `rows` of the row a matched player was given. It is written at
+    the exact branch that decides each player, so the photo-match failure log
+    can never disagree with what actually happened. The return value is the
+    same with or without it.
     """
     char_field = default_character_field(edition)
+    if diagnostics is None:
+        diagnostics = {}
+
+    def note(player, outcome, reason, row=None):
+        entry = {
+            "name": player["name"],
+            "character": player[char_field],
+            "outcome": outcome,
+            "reason": reason,
+        }
+        if row is not None:
+            entry["row_index"] = next(i for i, r in enumerate(rows) if r is row)
+        diagnostics[player["player_id"]] = entry
 
     def norm(value):
         return value.strip().casefold()
@@ -3665,6 +3706,7 @@ def match_standings_to_players(rows, players, edition):
         # A player with no default character for this edition can't be matched.
         if not character or not character.strip():
             unmatched.append(player["name"])
+            note(player, "unmatched", "no_default_character")
             continue
         claims.setdefault(norm(character), []).append(player)
 
@@ -3675,6 +3717,8 @@ def match_standings_to_players(rows, players, edition):
         # their rows apart -> everyone on that character is ambiguous.
         if len(claimants) != 1:
             ambiguous.extend(p["name"] for p in claimants)
+            for p in claimants:
+                note(p, "ambiguous", "character_shared_by_players")
             continue
         player = claimants[0]
 
@@ -3685,9 +3729,11 @@ def match_standings_to_players(rows, players, edition):
             # Confident human match: exactly one highlighted row wears this
             # character. Auto-fill it.
             scores[player["player_id"]] = hl_matching[0].points
+            note(player, "matched", "matched_highlighted_row", hl_matching[0])
         elif len(hl_matching) >= 2:
             # Two human rows share the character (rare) -> let the human decide.
             ambiguous.append(player["name"])
+            note(player, "ambiguous", "multiple_highlighted_rows")
         else:
             # No HIGHLIGHTED row carries this character.
             if any_highlighted:
@@ -3698,16 +3744,24 @@ def match_standings_to_players(rows, players, edition):
                 # Toad is a CPU here while they actually played a highlighted
                 # Dry Bowser -> we must not hand them the CPU Toad's points.
                 unmatched.append(player["name"])
+                note(
+                    player,
+                    "unmatched",
+                    "character_only_on_cpu_rows" if matching else "character_not_on_screen",
+                )
             else:
                 # Zero highlights detected anywhere -> highlight detection
                 # failed; fall back to pre-highlight character matching so we
                 # never do worse than before this feature existed.
                 if len(matching) == 1:
                     scores[player["player_id"]] = matching[0].points
+                    note(player, "matched", "matched_unique_row", matching[0])
                 elif len(matching) >= 2:
                     ambiguous.append(player["name"])
+                    note(player, "ambiguous", "multiple_rows_no_highlight")
                 else:
                     unmatched.append(player["name"])
+                    note(player, "unmatched", "character_not_on_screen")
     return scores, sorted(ambiguous), sorted(unmatched)
 
 
@@ -3731,7 +3785,7 @@ def parse_photo_block(data):
 
 def _load_stored_block_photo(cup_id_raw, block):
     """Load the newest stored photo for one block of a cup, as
-    ((image_b64, mime_type), None) — or (None, error_response).
+    ((image_b64, mime_type, cup_photos_id), None) — or (None, error_response).
 
     This is how a photo taken at the console SWAP (during race 2, long before
     the completion form exists) later becomes block-1 scores: the completion
@@ -3746,7 +3800,7 @@ def _load_stored_block_photo(cup_id_raw, block):
         return None, (jsonify({"error": "Invalid cup_id"}), 400)
     conn = get_connection()
     row = conn.execute(
-        "SELECT p.image, p.mime_type FROM cup_photos p "
+        "SELECT p.id, p.image, p.mime_type FROM cup_photos p "
         "JOIN cups c ON c.id = p.cup_id "
         "WHERE p.cup_id = ? AND p.block = ? AND c.deleted_at IS NULL "
         "ORDER BY p.id DESC LIMIT 1",
@@ -3758,6 +3812,7 @@ def _load_stored_block_photo(cup_id_raw, block):
     return (
         base64.b64encode(bytes(row["image"])).decode("ascii"),
         row["mime_type"],
+        row["id"],
     ), None
 
 
@@ -3941,6 +3996,160 @@ def _extract_rate_limited(ip):
         return False
 
 
+# --- /extract-scores failure log (debug only) --------------------------------
+# When a photo can't be fully matched to the players — or the model call fails
+# — the request is written to photo_match_failures with everything needed to
+# replay the decision later (see schema.sql and scripts/photo_match_failures.py).
+# The photo rides along, but the whole DB is snapshotted to Drive every few
+# minutes, so only the newest PHOTO_MATCH_LOG_KEEP_IMAGES rows keep their
+# image; older rows keep its sha256 and size.
+PHOTO_MATCH_LOG_KEEP_IMAGES = 50
+
+_PHOTO_MATCH_LOG_COLUMNS = (
+    "created_at", "outcome", "request_kind", "cup_id", "block", "photo_source",
+    "stored_photo_id", "cup_game_edition", "cup_first_edition", "edition_used",
+    "partial_half", "players_json", "raw_rows_json", "any_highlighted",
+    "matched_json", "ambiguous_json", "unmatched_json", "response_json",
+    "model", "prompt_text", "response_id", "request_id", "stop_reason",
+    "input_tokens", "output_tokens", "response_text", "error_text", "image",
+    "mime_type", "image_sha256", "image_bytes",
+)
+
+
+def _insert_photo_match_failure(conn, record):
+    """INSERT one failure row and drop the image from every row older than the
+    newest PHOTO_MATCH_LOG_KEEP_IMAGES. Does not commit — the caller owns the
+    transaction, so the insert and the prune land together."""
+    conn.execute(
+        f"INSERT INTO photo_match_failures ({', '.join(_PHOTO_MATCH_LOG_COLUMNS)}) "
+        f"VALUES ({', '.join('?' * len(_PHOTO_MATCH_LOG_COLUMNS))})",
+        tuple(record[c] for c in _PHOTO_MATCH_LOG_COLUMNS),
+    )
+    conn.execute(
+        "UPDATE photo_match_failures SET image = NULL "
+        "WHERE image IS NOT NULL AND id NOT IN "
+        "(SELECT id FROM photo_match_failures ORDER BY id DESC LIMIT ?)",
+        (PHOTO_MATCH_LOG_KEEP_IMAGES,),
+    )
+
+
+def _row_dict(row):
+    return {
+        "position": row.position,
+        "character": row.character,
+        "points": row.points,
+        "is_highlighted": bool(getattr(row, "is_highlighted", False)),
+    }
+
+
+def _build_photo_match_failure(
+    context, meta, outcome, rows=None, diagnostics=None, error_text=None,
+    response_body=None,
+):
+    """Assemble the photo_match_failures row for one /extract-scores request."""
+    data, block, edition = context["data"], context["block"], context["edition"]
+    cup_id = data.get("cup_id")
+    cup = None
+    if cup_id is not None:
+        cup_id = parse_int_field(cup_id)  # already validated by the route
+        conn = get_connection()
+        cup = conn.execute(
+            "SELECT game_edition, first_edition FROM cups WHERE id = ?", (cup_id,)
+        ).fetchone()
+        conn.close()
+    char_field = default_character_field(edition)
+    players = [
+        {
+            "player_id": p["player_id"],
+            "name": p["name"],
+            "default_character_wii": p["default_character_wii"],
+            "default_character_switch": p["default_character_switch"],
+            "character_used": p[char_field],
+        }
+        for p in context["players"]
+    ]
+    matched = ambiguous = unmatched = None
+    if diagnostics is not None:
+        matched, ambiguous, unmatched = {}, [], []
+        for pid, d in diagnostics.items():
+            if d["outcome"] == "matched":
+                matched[pid] = {
+                    "name": d["name"],
+                    "character": d["character"],
+                    "row_index": d["row_index"],
+                    **_row_dict(rows[d["row_index"]]),
+                    "reason": d["reason"],
+                }
+            else:
+                entry = {
+                    "player_id": pid,
+                    "name": d["name"],
+                    "character": d["character"],
+                    "reason": d["reason"],
+                }
+                (ambiguous if d["outcome"] == "ambiguous" else unmatched).append(entry)
+    image = context["image"]
+
+    def dumps(value):
+        return None if value is None else json.dumps(value, sort_keys=True)
+
+    return {
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "outcome": outcome,
+        "request_kind": "manual" if cup_id is None else ("block" if block else "cup"),
+        "cup_id": cup_id,
+        "block": block,
+        "photo_source": "stored" if context["stored_photo_id"] else "upload",
+        "stored_photo_id": context["stored_photo_id"],
+        "cup_game_edition": cup["game_edition"] if cup else None,
+        "cup_first_edition": cup["first_edition"] if cup else None,
+        "edition_used": edition,
+        "partial_half": bool(context["partial_half"]),
+        "players_json": dumps(players),
+        "raw_rows_json": dumps([_row_dict(r) for r in rows]) if rows is not None else None,
+        "any_highlighted": (
+            any(getattr(r, "is_highlighted", False) for r in rows)
+            if rows is not None else None
+        ),
+        "matched_json": dumps(matched),
+        "ambiguous_json": dumps(ambiguous),
+        "unmatched_json": dumps(unmatched),
+        "response_json": dumps(response_body),
+        # A stubbed extractor (tests) fills no meta; the model and prompt are
+        # deterministic, so fall back to what extract_standings would send.
+        "model": meta.get("model") or EXTRACTION_MODEL,
+        "prompt_text": meta.get("prompt_text") or build_extraction_prompt(edition),
+        "response_id": meta.get("response_id"),
+        "request_id": meta.get("request_id"),
+        "stop_reason": meta.get("stop_reason"),
+        "input_tokens": meta.get("input_tokens"),
+        "output_tokens": meta.get("output_tokens"),
+        "response_text": meta.get("response_text"),
+        "error_text": error_text,
+        "image": image,
+        "mime_type": context["mime_type"],
+        "image_sha256": hashlib.sha256(image).hexdigest(),
+        "image_bytes": len(image),
+    }
+
+
+def _record_photo_match_failure(context, meta, outcome, **kwargs):
+    """Write the failure log row on its own connection. NEVER raises: the log
+    is a debugging aid, and a problem writing it must not change what the
+    person scanning the photo sees."""
+    conn = None
+    try:
+        record = _build_photo_match_failure(context, meta, outcome, **kwargs)
+        conn = get_connection()
+        _insert_photo_match_failure(conn, record)
+        conn.commit()
+    except Exception:
+        app.logger.exception("Could not write the photo match failure log")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @app.route("/extract-scores", methods=["POST"])
 def extract_scores():
     """Extract {position, character, points} rows from a standings photo and
@@ -3976,15 +4185,16 @@ def extract_scores():
 
     mime_type = data.get("mime_type")
     image_b64 = data.get("image")
+    stored_photo_id = None
     if image_b64 is None and block is not None:
         # "Read scores from this photo" on the completion page: the image is
         # already on the server (uploaded at the swap), so re-read it there.
         loaded, error = _load_stored_block_photo(data.get("cup_id"), block)
         if error:
             return error
-        image_b64, mime_type = loaded
+        image_b64, mime_type, stored_photo_id = loaded
     try:
-        decode_photo(image_b64, mime_type)
+        image_bytes = decode_photo(image_b64, mime_type)
     except InvalidInput as e:
         return jsonify({"error": str(e)}), 400
 
@@ -4005,23 +4215,43 @@ def extract_scores():
             429,
         )
 
+    # Everything the failure log needs about this request, gathered up front.
+    # Only ever written when the photo couldn't be fully matched or the call
+    # failed; see _record_photo_match_failure.
+    log_context = {
+        "data": data,
+        "block": block,
+        "stored_photo_id": stored_photo_id,
+        "edition": edition,
+        "players": players,
+        "partial_half": partial_half,
+        "image": image_bytes,
+        "mime_type": mime_type,
+    }
+    meta = {}
     try:
-        standings = extract_standings(image_b64, mime_type, edition=edition)
-    except ExtractionError:
+        standings = extract_standings(image_b64, mime_type, edition=edition, meta=meta)
+    except ExtractionError as e:
         app.logger.exception("Photo score extraction failed")
-        return (
-            jsonify({"error": "Could not read the photo. Try another shot or enter scores manually."}),
-            502,
+        body = {"error": "Could not read the photo. Try another shot or enter scores manually."}
+        _record_photo_match_failure(
+            log_context, meta, outcome="extraction_error", error_text=str(e),
+            response_body=body,
         )
+        return jsonify(body), 502
 
     # `edition` here is ALWAYS a single base edition — this block's console for a
     # block request, the second half's for a blockless mixed one, the cup's own
     # for a pure cup. match_standings_to_players therefore reads exactly one
     # default-character column, which is what keeps a player's OTHER console's
     # main from matching a CPU on this screen.
+    diagnostics = {}
     scores, ambiguous, unmatched = match_standings_to_players(
-        standings.rows, players, edition
+        standings.rows, players, edition, diagnostics=diagnostics
     )
+    # Logged BEFORE the partial_half suppression below, so the record shows
+    # what the matcher actually concluded even when the response hides it.
+    log_failure = bool(ambiguous or unmatched)
     if partial_half:
         # Mixed cup: the photo is one HALF of the cup, so every extracted number
         # is a half total. Auto-filling those would silently record roughly half
@@ -4032,24 +4262,28 @@ def extract_scores():
         # happens. raw_rows still ships: the mapping panel stays useful as a
         # read-off-the-photo reference.
         scores, ambiguous, unmatched = {}, [], []
-    return jsonify(
-        {
-            "scores": scores,
-            "ambiguous": ambiguous,
-            "unmatched_players": unmatched,
-            "partial_half": partial_half,
-            "block": block,
-            "raw_rows": [
-                {
-                    "position": r.position,
-                    "character": r.character,
-                    "points": r.points,
-                    "is_highlighted": bool(r.is_highlighted),
-                }
-                for r in standings.rows
-            ],
-        }
-    )
+    body = {
+        "scores": scores,
+        "ambiguous": ambiguous,
+        "unmatched_players": unmatched,
+        "partial_half": partial_half,
+        "block": block,
+        "raw_rows": [
+            {
+                "position": r.position,
+                "character": r.character,
+                "points": r.points,
+                "is_highlighted": bool(r.is_highlighted),
+            }
+            for r in standings.rows
+        ],
+    }
+    if log_failure:
+        _record_photo_match_failure(
+            log_context, meta, outcome="unmatched", rows=standings.rows,
+            diagnostics=diagnostics, response_body=body,
+        )
+    return jsonify(body)
 
 
 

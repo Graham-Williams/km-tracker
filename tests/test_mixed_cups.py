@@ -1081,7 +1081,7 @@ def _fake_standings(*rows):
         ]
     )
 
-    def fake_extract(image_b64, media_type, edition=None):
+    def fake_extract(image_b64, media_type, edition=None, meta=None):
         return standings
 
     return fake_extract

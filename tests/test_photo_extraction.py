@@ -45,7 +45,7 @@ def _fake_rows(*rows):
         )
     standings = Standings(rows=parsed)
 
-    def fake_extract(image_b64, media_type, edition=None):
+    def fake_extract(image_b64, media_type, edition=None, meta=None):
         return standings
 
     return fake_extract
@@ -339,7 +339,7 @@ def test_route_passes_cup_edition_to_extractor(client, api_key, monkeypatch):
     cup_id = _start_session(client, [1], edition="mk8dx")
     seen = {}
 
-    def capturing_extract(image_b64, media_type, edition=None):
+    def capturing_extract(image_b64, media_type, edition=None, meta=None):
         seen["edition"] = edition
         return Standings(rows=[StandingsRow(position=1, character="Isabelle", points=60)])
 
@@ -457,7 +457,7 @@ def _count_calls(client, monkeypatch, n, cup_id=None):
     """Fire n extractions against a real cup, returning the status codes."""
     calls = []
 
-    def counting(image_b64, media_type, edition=None):
+    def counting(image_b64, media_type, edition=None, meta=None):
         calls.append(1)
         return Standings(rows=[StandingsRow(position=1, character="Yoshi", points=60)])
 
@@ -541,7 +541,7 @@ def test_api_error_returns_502(client, api_key, monkeypatch):
     _setup_players(client, [("Alice", "Funky Kong", None)])
     cup_id = _start_session(client, [1])
 
-    def boom(image_b64, media_type, edition=None):
+    def boom(image_b64, media_type, edition=None, meta=None):
         raise ExtractionError("api down")
 
     monkeypatch.setattr(app_module, "extract_standings", boom)
