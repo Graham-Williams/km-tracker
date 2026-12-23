@@ -9,6 +9,7 @@ real SDK at a local server). Contract: bad input is a clean
 
 import base64
 import http.server
+import json
 import threading
 import time
 
@@ -556,6 +557,9 @@ def test_extract_standings_wraps_anthropic_errors(monkeypatch):
         def __init__(self, *args, **kwargs):
             self.messages = FakeMessages()
 
+        def close(self):
+            pass
+
     monkeypatch.setattr(extraction.anthropic, "Anthropic", FakeClient)
     with pytest.raises(ExtractionError):
         extraction.extract_standings(FAKE_JPEG_B64, "image/jpeg")
@@ -573,6 +577,9 @@ def test_extract_standings_rejects_unparsable_output(monkeypatch):
         def __init__(self, *args, **kwargs):
             self.messages = FakeMessages()
 
+        def close(self):
+            pass
+
     monkeypatch.setattr(extraction.anthropic, "Anthropic", FakeClient)
     with pytest.raises(ExtractionError):
         extraction.extract_standings(FAKE_JPEG_B64, "image/jpeg")
@@ -584,7 +591,7 @@ def test_extract_standings_rejects_unparsable_output(monkeypatch):
 @pytest.fixture
 def slow_api(monkeypatch):
     """A local server for the SDK to talk to. slow_api["mode"]: how it stalls."""
-    state = {"mode": None, "requests": 0, "stop": threading.Event()}
+    state = {"mode": None, "requests": 0, "stop": threading.Event(), "reply": b""}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -592,9 +599,17 @@ def slow_api(monkeypatch):
             self.rfile.read(int(self.headers["Content-Length"]))
             if state["mode"] == "busy":
                 self.send_response(529)
-                self.send_header("Retry-After", "20")
+                self.send_header("Retry-After", "2")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                return
+            if state["mode"] == "reply":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(state["reply"])))
+                self.send_header("request-id", "req_1")
+                self.end_headers()
+                self.wfile.write(state["reply"])
                 return
             if state["mode"] == "trickle":
                 self.send_response(200)
@@ -624,7 +639,7 @@ def slow_api(monkeypatch):
 @pytest.mark.parametrize("mode", ["hang", "trickle", "busy"])
 def test_a_read_gives_up_in_time_whatever_the_api_does(client, monkeypatch, slow_api, mode):
     """hang: no answer. trickle: bytes keep coming, so the SDK's own timeout
-    never fires. busy: the SDK is told to wait 20 s before a retry."""
+    never fires. busy: the SDK is told to wait 2 s before a retry."""
     # gunicorn kills the request at 30 s, unlogged.
     assert extraction.EXTRACTION_TIMEOUT_S <= 26
     monkeypatch.setattr(extraction, "EXTRACTION_TIMEOUT_S", 1)
@@ -642,3 +657,61 @@ def test_a_read_gives_up_in_time_whatever_the_api_does(client, monkeypatch, slow
     # And the call it gave up on doesn't go on to pay for a retry.
     time.sleep(1.5)
     assert slow_api["requests"] == 1
+
+
+def test_an_abandoned_read_closes_its_own_client(client, monkeypatch, slow_api):
+    """Closing it from the waiting thread frees a socket the other thread is
+    still reading, and its number may by then belong to somebody's request."""
+    monkeypatch.setattr(extraction, "EXTRACTION_TIMEOUT_S", 0.5)
+    closed_by = []
+    close = anthropic.Anthropic.close
+    monkeypatch.setattr(
+        anthropic.Anthropic, "close",
+        lambda self: (closed_by.append(threading.current_thread()), close(self))[1],
+    )
+    slow_api["mode"] = "hang"
+    with pytest.raises(ExtractionError):
+        extraction.extract_standings(FAKE_JPEG_B64, "image/jpeg")
+    slow_api["stop"].set()
+    deadline = time.monotonic() + 5
+    while not closed_by and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(closed_by) == 1 and closed_by[0] is not threading.current_thread()
+
+
+@pytest.mark.parametrize("text, stop_reason", [
+    ('{"rows": [{"position": 1,', "max_tokens"),
+    ("I can't read this photo.", "end_turn"),
+])
+def test_an_unusable_reply_is_logged_as_the_model_wrote_it(client, slow_api, text, stop_reason):
+    slow_api["mode"] = "reply"
+    slow_api["reply"] = json.dumps({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "stop_reason": stop_reason, "content": [{"type": "text", "text": text}],
+        "usage": {"input_tokens": 1500, "output_tokens": 2000},
+    }).encode()
+    players_with_characters(client, [("Alice", "Yoshi", None)])
+    response = _post(client, cup_id=_start_session(client, [1]))
+    assert response.status_code == 502
+    assert response.get_json()["error"].startswith("Could not read the photo.")
+    assert text not in response.get_data(as_text=True)
+    conn = get_connection()
+    row = dict(conn.execute("SELECT * FROM photo_match_failures").fetchone())
+    conn.close()
+    assert {k: row[k] for k in (
+        "outcome", "response_text", "stop_reason", "input_tokens", "output_tokens",
+        "response_id", "request_id",
+    )} == {
+        "outcome": "extraction_error", "response_text": text, "stop_reason": stop_reason,
+        "input_tokens": 1500, "output_tokens": 2000, "response_id": "msg_1", "request_id": "req_1",
+    }
+
+
+def test_a_reply_that_is_no_message_at_all_is_logged_too(client, slow_api):
+    slow_api["mode"], slow_api["reply"] = "reply", b"<html>busy</html>"
+    players_with_characters(client, [("Alice", "Yoshi", None)])
+    assert _post(client, cup_id=_start_session(client, [1])).status_code == 502
+    conn = get_connection()
+    row = conn.execute("SELECT outcome, response_text FROM photo_match_failures").fetchone()
+    conn.close()
+    assert tuple(row) == ("extraction_error", "<html>busy</html>")
