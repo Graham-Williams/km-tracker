@@ -7,6 +7,7 @@
 # environment, extraction_enabled() is False and the app hides the UI.
 
 import os
+import threading
 
 import anthropic
 from pydantic import BaseModel
@@ -14,6 +15,10 @@ from typing import List
 
 EXTRACTION_MODEL = "claude-sonnet-4-6"
 EXTRACTION_MAX_TOKENS = 2000
+# The longest a read may take in all: connecting, the SDK's own retries and the
+# waits between them. gunicorn kills a worker (and the request, unlogged) after
+# 30 s, so this has to give up first.
+EXTRACTION_TIMEOUT_S = 25
 
 # What ALWAYS gets read, regardless of edition: every row of the screen.
 _PROMPT_READ = (
@@ -133,6 +138,30 @@ def _response_text(response):
     return "".join(parts) if parts else None
 
 
+def _within(seconds, call, give_up):
+    """call()'s result or exception, or, once `seconds` are up, give_up() and
+    ExtractionError. A thread, because nothing in the SDK bounds the total: its
+    `timeout` applies to each attempt (and within it to each read), and it may
+    sleep up to a minute between attempts if the API says so."""
+    outcome = {}
+
+    def run():
+        try:
+            outcome["value"] = call()
+        except BaseException as e:  # handed to the waiting thread
+            outcome["error"] = e
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        give_up()
+        raise ExtractionError(f"Claude API call gave no answer within {seconds} s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 def extract_standings(image_b64, media_type, edition=None, meta=None):
     """Extract standings rows from a base64-encoded photo. Returns a Standings.
 
@@ -155,8 +184,9 @@ def extract_standings(image_b64, media_type, edition=None, meta=None):
     meta["model"] = EXTRACTION_MODEL
     meta["prompt_text"] = prompt
     client = anthropic.Anthropic()
-    try:
-        response = client.messages.parse(
+
+    def ask():
+        return client.messages.parse(
             model=EXTRACTION_MODEL,
             max_tokens=EXTRACTION_MAX_TOKENS,
             messages=[
@@ -176,7 +206,12 @@ def extract_standings(image_b64, media_type, edition=None, meta=None):
                 }
             ],
             output_format=Standings,
+            timeout=EXTRACTION_TIMEOUT_S,
         )
+
+    try:
+        # Closing the client also stops an abandoned call from retrying.
+        response = _within(EXTRACTION_TIMEOUT_S, ask, give_up=lambda: client.close())
     except anthropic.APIError as e:
         meta["request_id"] = getattr(e, "request_id", None)
         meta["status_code"] = getattr(e, "status_code", None)

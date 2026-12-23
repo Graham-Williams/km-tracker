@@ -2,11 +2,14 @@
 
 The Claude API is never called in tests: app.extract_standings is
 monkeypatched (or, for the SDK-wrapping test, extraction.anthropic.Anthropic
-is patched where extraction.py imports it). Contract: bad input is a clean
+is patched where extraction.py imports it, and the time-limit tests point the
+real SDK at a local server). Contract: bad input is a clean
 4xx JSON, a missing key is 503, an upstream API failure is 502 — never a 500.
 """
 
 import base64
+import http.server
+import threading
 import time
 
 import anthropic
@@ -573,3 +576,69 @@ def test_extract_standings_rejects_unparsable_output(monkeypatch):
     monkeypatch.setattr(extraction.anthropic, "Anthropic", FakeClient)
     with pytest.raises(ExtractionError):
         extraction.extract_standings(FAKE_JPEG_B64, "image/jpeg")
+
+
+# --- the time limit, against the real SDK and a local stand-in for the API ----
+
+
+@pytest.fixture
+def slow_api(monkeypatch):
+    """A local server for the SDK to talk to. slow_api["mode"]: how it stalls."""
+    state = {"mode": None, "requests": 0, "stop": threading.Event()}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            state["requests"] += 1
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if state["mode"] == "busy":
+                self.send_response(529)
+                self.send_header("Retry-After", "20")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if state["mode"] == "trickle":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+            while not state["stop"].wait(0.2):
+                if state["mode"] == "trickle":
+                    try:
+                        self.wfile.write(b" ")
+                    except OSError:
+                        return
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    yield state
+    state["stop"].set()
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("mode", ["hang", "trickle", "busy"])
+def test_a_read_gives_up_in_time_whatever_the_api_does(client, monkeypatch, slow_api, mode):
+    """hang: no answer. trickle: bytes keep coming, so the SDK's own timeout
+    never fires. busy: the SDK is told to wait 20 s before a retry."""
+    # gunicorn kills the request at 30 s, unlogged.
+    assert extraction.EXTRACTION_TIMEOUT_S <= 26
+    monkeypatch.setattr(extraction, "EXTRACTION_TIMEOUT_S", 1)
+    slow_api["mode"] = mode
+    players_with_characters(client, [("Alice", "Yoshi", None)])
+    cup_id = _start_session(client, [1])
+    started = time.monotonic()
+    response = _post(client, cup_id=cup_id)
+    assert time.monotonic() - started < 2
+    assert response.status_code == 502 and response.get_json()["read_id"]
+    conn = get_connection()
+    (row,) = conn.execute("SELECT outcome, error_text FROM photo_match_failures").fetchall()
+    conn.close()
+    assert row["outcome"] == "extraction_error" and "within 1 s" in row["error_text"]
+    # And the call it gave up on doesn't go on to pay for a retry.
+    time.sleep(1.5)
+    assert slow_api["requests"] == 1
