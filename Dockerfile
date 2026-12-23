@@ -18,6 +18,7 @@ COPY templates/ templates/
 COPY static/ static/
 # scripts/ carries the staging seed helper (scripts/seed_staging.py), invoked via
 # `docker compose ... exec staging-app python scripts/seed_staging.py --reset`.
+# It also carries scripts/photo_match_failures.py (reads the extraction failure log).
 COPY scripts/ scripts/
 
 COPY entrypoint.sh .
