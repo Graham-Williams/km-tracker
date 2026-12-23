@@ -375,7 +375,7 @@ def test_a_score_typed_over_a_guess_releases_the_row(page, base_url, db, screens
     page.fill("#finish-score-0", "40")
     page.locator("#finish-score-0").blur()
     assert _picked(page) is None
-    assert _why(page) == "Typed in. Tap their row instead if it’s here."
+    assert _why(page) == "Typed in. Or tap their row."
     # The row was right after all, and only the photo's digits wrong.
     _row(page, "Funky Kong").click()
     assert _picked(page) == "Funky Kong"
@@ -397,6 +397,108 @@ def test_a_score_typed_over_a_guess_releases_the_row(page, base_url, db, screens
     assert {n: s["score"] for n, s in _scores(db, cup_id).items()} == {
         "Alice": 40, "Bob": 33, "Carol": 49}
     assert _matches(db, cup_id) == [("Alice", "Funky Kong", None, 0), ("Carol", "Toad", None, 1)]
+
+
+def _type_score(page, text):
+    page.fill("#finish-score-0", text)
+    page.locator("#finish-score-0").blur()
+
+
+def test_a_typo_does_not_lose_a_right_guess(page, base_url, db, screens):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    _type_score(page, "45")
+    assert _picked(page) is None
+    _type_score(page, "54")
+    assert (_picked(page), _why(page)) == ("Funky Kong", "Matched from the photo.")
+    # Still only a guess: another score lets it go again.
+    _type_score(page, "45")
+    assert _picked(page) is None
+    _type_score(page, "54")
+    for name in ("Alice", "Bob", "Carol"):
+        _title(page, name)
+        _next(page)
+    save_cup(page)
+    assert _matches(db, cup_id)[0] == ("Alice", "Funky Kong", None, 0)
+
+
+def test_a_released_row_somebody_else_took_stays_theirs(page, base_url, db, screens):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    page.fill("#finish-score-0", "45")
+    _next(page)
+    _title(page, "Bob")
+    _row(page, "Funky Kong").click()
+    _next(page)
+    _title(page, "Carol")
+    _next(page)
+    page.locator(".finish-result", has_text="Alice").click()
+    _type_score(page, "54")
+    assert _picked(page) is None
+    _next(page)
+    _title(page, "Look right?")
+    save_cup(page)
+    assert _matches(db, cup_id) == [("Bob", "Funky Kong", None, 1), ("Carol", "Daisy", None, 0)]
+
+
+def test_next_works_right_after_picking_a_row(page, base_url, db, screens):
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "Alice")
+    expect(page.locator("#player-next")).to_be_enabled()
+    page.evaluate("""() => {
+        document.querySelector('[data-row="2"]').click();
+        document.getElementById('player-next').click();
+    }""")
+    _title(page, "Bob")
+    expect(page.locator(".holder")).to_have_text("Alice")
+
+
+def test_a_pick_that_moves_the_list_ignores_the_second_tap(page, base_url, db, screens):
+    """A two-line question becomes one line, and the rows move up."""
+    screens["wii"] = [("Mii " + "ABCDEFGH"[i], 60 - i, True) for i in range(8)]
+    name = "A" + "W" * 29
+    cup_id = _cup(db, [name, "Bob"])
+    _open(page, base_url, cup_id, {"width": 320, "height": 640})
+    _snap(page)
+    _title(page, name)
+    row = page.locator('[data-row="1"]')
+    before = row.bounding_box()["y"]
+    expect(page.locator("#cup-form.is-settling")).to_have_count(0)
+    y = before + row.bounding_box()["height"] / 2  # where the next row lands
+    page.mouse.click(160, y)
+    page.wait_for_timeout(100)
+    page.mouse.click(160, y)
+    assert row.bounding_box()["y"] < before
+    expect(row).to_have_attribute("aria-pressed", "true")
+
+
+@pytest.mark.parametrize("width", [320, 360, 393])
+def test_finishing_a_score_does_not_move_the_rows(page, base_url, db, screens, width):
+    from tests.e2e.test_phone_layout import WIDE_FONT_CSS
+    screens["wii"] = WII_SCREEN
+    cup_id = _cup(db, TRIO)
+    _open(page, base_url, cup_id, {"width": width, "height": 740})
+    page.add_style_tag(content=WIDE_FONT_CSS)
+    _snap(page)
+    _title(page, "Alice")
+    row = _row(page, "Daisy")
+    row.scroll_into_view_if_needed()
+    before = row.bounding_box()
+    page.fill("#finish-score-0", "40")
+    expect(page.locator("#cup-form.is-settling")).to_have_count(0)
+    page.mouse.click(before["x"] + 60, before["y"] + 4)  # one tap, near the edge
+    assert _picked(page) == "Daisy"
+    page.fill("#finish-score-0", "")
+    assert row.bounding_box() == before
 
 
 def test_correcting_the_score_of_a_tapped_row_keeps_the_row(page, base_url, db, screens):
@@ -831,6 +933,26 @@ def test_courses_date_bets_and_notes_are_still_editable(page, base_url, db):
     assert races[0]["map"] == courses_for("wii")[20]
 
 
+@pytest.mark.parametrize("where", ["complete", "race"])
+def test_cancelling_a_cup_forgets_its_draft(page, base_url, db, where):
+    cup_id = _cup(db, ["Alice"], races=4 if where == "complete" else 3)
+    if where == "complete":
+        _open(page, base_url, cup_id)
+        _snap(page)
+        _title(page, "Alice")
+        page.fill("#finish-score-0", "60")
+        _next(page)
+    else:
+        page.goto(f"{base_url}/cup-session/{cup_id}")
+        page.evaluate("""id => ['', '-photo'].forEach(
+            s => sessionStorage.setItem('km-finish-' + id + s, 'x'))""", cup_id)
+    assert page.evaluate("sessionStorage.length") >= 2
+    page.evaluate("document.getElementById('cancel-modal').classList.add('active')")
+    page.click("#cancel-modal .btn-danger")
+    page.wait_for_url(f"{base_url}/")
+    assert page.evaluate("Object.keys(sessionStorage).filter(k => k.startsWith('km-finish'))") == []
+
+
 def test_cancel_cup_from_review(page, base_url, db):
     cup_id = _cup(db, ["Alice"])
     _open(page, base_url, cup_id)
@@ -1210,10 +1332,30 @@ def test_a_failed_mixed_upload_stays_on_the_photo_step(page, base_url, db):
     expect(page.locator("#photo-skip-btn")).to_be_enabled()
 
 
-def test_a_hung_upload_can_be_skipped_and_still_counts_if_it_lands(page, base_url, db):
-    cup_id = _cup(db, ["Alice"], edition="mixed", first="wii")
+def _stored(db, cup_id, block):
+    return [bytes(r["image"]) for r in _query(
+        db, "SELECT image FROM cup_photos WHERE cup_id = ? AND block = ?", cup_id, block)]
+
+
+def _hold_first_post(page, url):
+    """Route `url` so its first POST hangs; returns the list it is held in."""
     held = []
-    page.route("**/photo/2", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+
+    def handle(route):
+        if route.request.method == "POST" and not held:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(url, handle)
+    return held
+
+
+def test_a_hung_upload_can_be_skipped_and_is_called_off(page, base_url, db):
+    cup_id = _cup(db, ["Alice"], edition="mixed", first="wii")
+    held = _hold_first_post(page, "**/photo/2")
+    called_off = []
+    page.on("requestfailed", lambda r: called_off.append(r.url))
     _open(page, base_url, cup_id)
     _snap(page)
     expect(page.locator("#photo-progress")).to_have_text("Saving the Switch photo…")
@@ -1221,11 +1363,83 @@ def test_a_hung_upload_can_be_skipped_and_still_counts_if_it_lands(page, base_ur
     _title(page, "And the Wii screen?")
     expect(page.locator("#photo-spinner")).to_be_hidden()
     type_scores(page, (30, 20))
-    photos = page.locator("#review-photos p")
-    assert photos.all_text_contents() == ["No Wii photo.", "No Switch photo."]
+    assert len(held) == 1 and [u for u in called_off if u.endswith("/photo/2")]
+    # It may have got through all the same, so no flat "No Switch photo."
+    assert page.locator("#review-photos p").all_text_contents() == [
+        "No Wii photo.", "The Switch photo may not have been saved."]
+
+
+@pytest.mark.parametrize("reload", [False, True])
+def test_the_last_photo_taken_wins_over_one_that_lands_late(page, base_url, db, screens, reload):
+    """The first upload is skipped, then reaches the server after the second."""
+    screens["mk8dx"] = MIXED_SCREENS["mk8dx"]
+    cup_id = _cup(db, [{"name": "Alice", "switch": "Yoshi"}], edition="mixed", first="wii")
+    first, uploads = [], []
+
+    def handle(route):
+        if route.request.method != "POST":
+            return route.continue_()
+        body = route.request.post_data_json
+        uploads.append(base64.b64decode(body["image"]))
+        if len(uploads) == 1:
+            first.append(body)
+            return None
+        response = route.fetch()
+        if len(uploads) == 2:
+            page.request.post(route.request.url, data=json.dumps(first[0]),
+                              headers={"Content-Type": "application/json"})
+        return route.fulfill(response=response)
+
+    page.route("**/photo/2", handle)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    expect(page.locator("#photo-progress")).to_have_text("Saving the Switch photo…")
+    if reload:
+        page.reload()
+    else:
+        page.click("#photo-skip-btn")
+        _title(page, "And the Wii screen?")
+        page.click("#finish-back")
+    _title(page, "That’s the cup!")
+    page.set_input_files("#photo-pick", {**SHOT, "buffer": OTHER_PNG})
+    _title(page, "And the Wii screen?")
+    assert uploads[0] != uploads[1]
+    assert _stored(db, cup_id, 2) == [uploads[1]]
+    page.click("#photo-skip-btn")
+    _title(page, "Alice")
+    assert _picked(page, 1) == "Yoshi"  # and it was read
+
+
+def test_an_ordinary_retake_is_uploaded_once(page, base_url, db):
+    cup_id = _cup(db, ["Alice"], edition="mixed", first="wii")
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "And the Wii screen?")
+    page.click("#finish-back")
+    page.set_input_files("#photo-pick", {**SHOT, "buffer": OTHER_PNG})
+    _title(page, "And the Wii screen?")
+    assert len(posts) == 2
+
+
+def test_two_photos_are_read_one_after_the_other(page, base_url, db, screens):
+    screens.update(MIXED_SCREENS)
+    cup_id = _cup(db, DUO, edition="mixed", first="wii")
+    held = _hold_first_post(page, "**/extract-scores")
+    asked = []
+    page.on("request", lambda r: asked.append(r.post_data_json["block"]) if "extract" in r.url else None)
+    _open(page, base_url, cup_id)
+    _snap(page)
+    _title(page, "And the Wii screen?")
+    _snap(page)
+    _title(page, "Reading the scores")
+    page.wait_for_timeout(400)
+    assert asked == [1]
     held[0].continue_()
-    expect(photos.nth(1)).to_have_text("Switch photo saved ✓")
-    assert _results(page) == [["1st", "Alice", "50"]]
+    _title(page, "Alice")
+    assert asked == [1, 2]
+    assert (_picked(page, 0), _picked(page, 1)) == ("Toad", "Yoshi")
 
 
 @pytest.mark.parametrize("edition, url, said", [

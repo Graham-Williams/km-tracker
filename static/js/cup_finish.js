@@ -27,7 +27,10 @@
     var DRAFT_VERSION = 1;
     var SETTLE_MS = 350;
     // Nobody should be stuck behind a photo on bad signal.
-    var DECODE_TIMEOUT_MS = 20000, SAVE_TIMEOUT_MS = 60000, READ_TIMEOUT_MS = 60000;
+    // The read limit leaves the server room to give up first and say why
+    // (extraction.EXTRACTION_TIMEOUT_S).
+    var DECODE_TIMEOUT_MS = 20000, SAVE_TIMEOUT_MS = 60000, READ_TIMEOUT_MS = 35000;
+    var TYPED_MSG = "Typed in. Or tap their row.";
     var gaveUp = false;  // showPlainForm() was called
     var DECODE_ERROR_MSG =
         "Couldn’t read that image. Try taking the photo with the camera, or use a JPEG or PNG.";
@@ -159,14 +162,16 @@
         var photoSeq = 0;
         var readSeq = 0;
         var photoBusy = false;   // a photo is being shrunk or uploaded
-        var reading = 0;         // photo reads in flight
+        var photoRequest = null; // AbortController of the latest upload
+        var reading = false;     // photos are being read
+        var cancelled = false;   // the cup is being cancelled: keep nothing
         var saving = false;
         var previews = {};       // console index -> data URL picked this visit
         var showAll = {};        // console index -> "See all characters" tapped
         var movedMsg = "";       // "Bob had that one, …"
         // A double tap must not also hit whatever just appeared under the
         // finger: the next step's button, or a scoreboard row. The whole form
-        // is dead for a moment after a step change or a redrawn list.
+        // is dead for a moment after a step change or a list that moved.
         var settling = null;
 
         function freshState() {
@@ -179,7 +184,9 @@
                 fields: {},
                 consoles: cfg.consoles.map(function (c) {
                     // stale: the photo was replaced after `read` was made.
-                    return { saved: !!c.photoSaved, skipped: false, noRead: false, read: null, stale: false };
+                    // unanswered: an upload was cut off, so it may still land.
+                    return { saved: !!c.photoSaved, skipped: false, noRead: false, read: null,
+                             stale: false, unanswered: false };
                 }),
                 players: rows.map(function (row) {
                     var line = row.querySelector(".line-input");
@@ -205,6 +212,7 @@
         // ---- Draft --------------------------------------------------------
 
         function store(key, value) {
+            if (cancelled) value = null;
             try {
                 if (value === null) sessionStorage.removeItem(key);
                 else sessionStorage.setItem(key, value);
@@ -286,6 +294,7 @@
                 c.skipped = !!dc.skipped;
                 c.noRead = !!dc.noRead;
                 c.stale = !!dc.stale;
+                c.unanswered = !!dc.unanswered;
                 if (dc.read && (cfg.mixed ? c.saved : true)) c.read = cleanRead(dc.read);
             });
             var saved = mergePlayers(out.players, d.players, out.consoles);
@@ -428,18 +437,28 @@
         // row go, so it is neither locked for the others nor recorded. Over a
         // row the person TAPPED it says the photo's digits were misread: keep
         // it. Only once the score is finished (change, Next, Back), not on
-        // every keystroke.
+        // every keystroke. Typing the released row's points again undoes it, if
+        // nobody has settled on that row since.
         function commitScores(p) {
-            var released = false;
+            var changed = false;
             p.marks.forEach(function (m, k) {
-                var read = S.consoles[k].read, v = scoreOf(m);
+                var read = S.consoles[k].read, v = scoreOf(m), was = m.released;
+                if (m.row === null && was !== null && v === read.rows[was].points &&
+                    !S.players.some(function (q) {
+                        return q !== p && q.marks[k].row === was && (q.marks[k].mine || confirmed(q));
+                    })) {
+                    m.row = was;
+                    m.released = null;
+                    changed = true;
+                    return;
+                }
                 if (m.row === null || !read || m.tapped || v === null || v === read.rows[m.row].points) return;
                 m.released = m.row;
                 m.row = null;
                 m.mine = true;
-                released = true;
+                changed = true;
             });
-            if (released) guessAll();
+            if (changed) guessAll();
         }
 
         // The ties as they stand, highest first: {total, players (in roster
@@ -649,6 +668,7 @@
         // Forget the photo being worked on; whatever was there before stays.
         function abandonPhoto() {
             photoSeq++;
+            if (photoRequest) photoRequest.abort();
             if (photoBusy) setPhotoBusy(false);
         }
         function photoError(msg) {
@@ -685,15 +705,26 @@
 
         // A mixed cup's photos are saved one by one, straight away: two won't
         // fit in one request, and the server confirms each as it lands.
+        // The server keeps the last one to arrive, and an earlier upload that
+        // was cut off may have arrived after this one: then send this again.
         function upload(k, dataUrl, seq) {
-            var c = cfg.consoles[k];
+            var c = cfg.consoles[k], s = S.consoles[k], earlier = s.unanswered;
             setPhotoBusy(true, "Saving the " + c.label + " photo…");
+            s.unanswered = true;
+            saveDraft();
+            photoRequest = new AbortController();
             postJson(c.photoUrl, { image: dataUrl.split(",")[1], mime_type: "image/jpeg" },
-                     SAVE_TIMEOUT_MS, "save the photo")
+                     SAVE_TIMEOUT_MS, "save the photo", photoRequest)
                 .then(function (res) {
-                    if (seq !== photoSeq) return landedLate(k, res);
+                    if (seq !== photoSeq) return;
+                    // An error page from in between proves nothing either way.
+                    s.unanswered = earlier || !(res.body.ok || res.body.error);
                     if (!res.ok || !res.body.ok) throw new Error(res.body.error || "");
-                    S.consoles[k].saved = true;
+                    s.saved = true;
+                    if (earlier) {
+                        s.unanswered = false;
+                        return upload(k, dataUrl, seq);
+                    }
                     photoReady(k, dataUrl);
                 }).catch(function (e) {
                     if (seq !== photoSeq) return;
@@ -701,19 +732,6 @@
                     photoError((e.message || "Couldn’t save the photo.").replace(/\.?$/, ".") +
                         " Try again, or skip and type the scores.");
                 });
-        }
-
-        // Skipped while it was still uploading, and it made it after all. It is
-        // saved, so say so; leave the scores alone.
-        function landedLate(k, res) {
-            var c = S.consoles[k];
-            if (!res.ok || !res.body.ok) return;
-            delete previews[k];  // the server's copy is the one that counts
-            c.saved = c.noRead = true;
-            c.skipped = false;
-            c.stale = c.read !== null;
-            saveDraft();
-            if (S.step === "review") drawPhotoLine();
         }
 
         // A replaced photo changes nothing that was entered until it has been
@@ -771,13 +789,17 @@
             });
         }
 
+        // One photo at a time: each read holds a server worker for seconds,
+        // and there are only two.
         function startReading() {
             var todo = unread(), seq = ++readSeq, problems = [];
             var entered = todo.some(function (k) { return S.consoles[k].read; }) || nextUnchecked(-1) < 0;
-            reading = todo.length;
+            reading = true;
             S.note = "";
             go("reading");
-            todo.forEach(function (k) {
+            (function readNext() {
+                if (!todo.length) return finish();
+                var k = todo.shift();
                 readPhoto(k).then(function (read) {
                     if (seq !== readSeq) return;
                     forgetRead(k);
@@ -786,21 +808,22 @@
                     if (seq !== readSeq) return;
                     S.consoles[k].noRead = true;
                     problems.push((cfg.mixed ? cfg.consoles[k].label + ": " : "") + e.message);
-                }).then(function () {
-                    if (seq !== readSeq || --reading > 0) return;
-                    if (problems.length) {
-                        S.note = problems.join(" ") +
-                            (cfg.mixed ? " The photo is still saved" : " The photo will still be saved with the cup") +
-                            (entered ? ", and everything you entered is unchanged." : ", so type the scores in.");
-                    }
-                    guessAll();
-                    toPlayers();
-                });
-            });
+                }).then(function () { if (seq === readSeq) readNext(); });
+            })();
+            function finish() {
+                reading = false;
+                if (problems.length) {
+                    S.note = problems.join(" ") +
+                        (cfg.mixed ? " The photo is still saved" : " The photo will still be saved with the cup") +
+                        (entered ? ", and everything you entered is unchanged." : ", so type the scores in.");
+                }
+                guessAll();
+                toPlayers();
+            }
         }
         function stopReading() {
             readSeq++;
-            reading = 0;
+            reading = false;
         }
 
         // Resolves to a clean read; rejects with a sentence worth showing.
@@ -820,9 +843,11 @@
         }
 
         // {ok, body}, or an Error with a sentence worth showing. `what` finishes
-        // "Couldn't reach the server to …".
-        function postJson(url, payload, timeoutMs, what) {
-            var abort = new AbortController(), late = false;
+        // "Couldn't reach the server to …". abort: the caller's own
+        // AbortController, if it may want to give up earlier.
+        function postJson(url, payload, timeoutMs, what, abort) {
+            var late = false;
+            abort = abort || new AbortController();
             var timer = setTimeout(function () { late = true; abort.abort(); }, timeoutMs);
             return fetch(url, {
                 method: "POST",
@@ -852,6 +877,7 @@
             var box = $("player-consoles");
             box.textContent = "";
             cfg.consoles.forEach(function (_, k) { box.appendChild(drawConsole(p, k)); });
+            box.querySelectorAll("[data-why]").forEach(holdHeight);
             $("player-total-label").textContent = cfg.mixed ? "Total" : "Final with line";
             $("player-total-card").hidden = !cfg.mixed && !p.hasLine;
 
@@ -891,7 +917,7 @@
         }
 
         function status(p, m) {
-            if (m.row === null && m.mine) return ["calm", "Typed in. Tap their row instead if it’s here."];
+            if (m.row === null && m.mine) return ["calm", TYPED_MSG];
             if (m.row === null) return ["", "Which one is " + p.name + "? Tap their row."];
             if (m.tapped) return ["calm", "You picked this one."];
             if (confirmed(p)) return ["calm", "You confirmed this one."];
@@ -903,6 +929,15 @@
             var why = status(p, p.marks[k]);
             note.className = "finish-note " + why[0];
             note.textContent = why[1];
+        }
+
+        // Room for the longer of its two texts, so finishing a score never
+        // moves the rows under a tap already on its way.
+        function holdHeight(note) {
+            var text = note.textContent, height = note.offsetHeight;
+            note.textContent = TYPED_MSG;
+            note.style.minHeight = Math.max(height, note.offsetHeight) + "px";
+            note.textContent = text;
         }
 
         // After a finished score: the same rows, buttons and all, so the tap
@@ -975,8 +1010,14 @@
                 if (holder[i]) b.appendChild(el("span", "holder", holder[i].name));
                 b.appendChild(el("span", "pts", String(r.points)));
                 b.addEventListener("click", function () {
+                    var top = b.getBoundingClientRect().top;
                     if (!pick(S.i, k, i)) return;
-                    redrawInPlace('[data-console="' + k + '"] [data-row="' + i + '"]');
+                    var now = redrawInPlace('[data-console="' + k + '"] [data-row="' + i + '"]');
+                    // Usually nothing moves, and a quick Next is meant.
+                    if (Math.abs(now.getBoundingClientRect().top - top) > 1) {
+                        settle();
+                        syncMain();
+                    }
                 });
                 list.appendChild(b);
             });
@@ -985,6 +1026,7 @@
                 var more = button("btn finish-second finish-all btn-secondary", "See all characters");
                 more.addEventListener("click", function () {
                     showAll[k] = true;
+                    settle();
                     redrawInPlace('[data-console="' + k + '"] .finish-pick:not(:disabled)');
                 });
                 box.appendChild(more);
@@ -994,11 +1036,11 @@
         // Redraw this step without moving the page or losing keyboard focus.
         function redrawInPlace(focusSelector) {
             var y = window.scrollY;
-            settle();
             draw();
             var target = document.querySelector("#player-consoles " + focusSelector);
             if (target) target.focus({ preventScroll: true });
             window.scrollTo(0, y);
+            return target;
         }
 
         function labelled(text, id) {
@@ -1188,6 +1230,7 @@
                 line.appendChild(el("p", "", have
                     ? (cfg.mixed ? name + " saved ✓" : "The photo will be saved with the cup.")
                     : S.photoLost ? "The photo was lost when the page reloaded."
+                    : S.consoles[k].unanswered ? "The " + name + " may not have been saved."
                     : "No " + (cfg.mixed ? name : "photo") + "."));
                 var b = button("btn btn-secondary", have ? "Change photo" : "Add photo");
                 b.dataset.photo = k;
@@ -1307,6 +1350,11 @@
             });
         });
         form.addEventListener("submit", onSubmit);
+        document.querySelector("#cancel-modal form").addEventListener("submit", function () {
+            cancelled = true;
+            store(draftKey, null);
+            store(photoKey, null);
+        });
         form.addEventListener("click", function (e) {
             if (!settling) return;
             e.preventDefault();
