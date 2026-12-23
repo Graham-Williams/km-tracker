@@ -869,22 +869,25 @@
             $("player-total").textContent = total === null ? "–" : String(total);
             syncMain();
             var msg = problem(p);
-            $("player-hint").hidden = !msg;
-            $("player-hint").textContent = msg;
+            $("player-problem").hidden = !msg;
+            $("player-problem").textContent = msg;
+            var entered = p.marks.filter(function (m) { return scoreOf(m) !== null; }).length;
+            var half = !msg && entered > 0 && entered < p.marks.length;
+            $("player-hint").hidden = !half;
+            $("player-hint").textContent = half ? cfg.halfRowMsg : "";
             var line = $("finish-line");
             if (line) line.setAttribute("aria-invalid", String(lineOf(p) === null));
         }
 
-        // Why Next is off, unless it's plain to see (nothing entered yet).
+        // What's wrong with something they entered, or "".
         function problem(p) {
             if (lineOf(p) === null) {
                 return "Lines are whole numbers from −" + cfg.maxLine + " to +" + cfg.maxLine + ".";
             }
-            var entered = p.marks.filter(function (m) { return scoreOf(m) !== null; }).length;
             if (p.marks.some(function (m) { return m.score.trim() !== "" && scoreOf(m) === null; })) {
                 return "Scores are whole numbers, 0 or higher.";
             }
-            return entered > 0 && entered < p.marks.length ? cfg.halfRowMsg : "";
+            return "";
         }
 
         function status(p, m) {

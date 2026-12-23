@@ -427,17 +427,17 @@ def test_an_unusable_line_says_so(page, base_url, db, typed):
     _open(page, base_url, cup_id, {"width": 360, "height": 740})
     page.click("#photo-skip-btn")
     page.fill("#finish-score-0", "60")
-    expect(page.locator("#player-hint")).to_be_hidden()
+    expect(page.locator("#player-problem")).to_be_hidden()
     page.locator("#finish-line").press("ControlOrMeta+a")
     page.keyboard.type(typed)
-    expect(page.locator("#player-hint")).to_have_text("Lines are whole numbers from −999 to +999.")
-    hint = page.locator("#player-hint").bounding_box()
+    expect(page.locator("#player-problem")).to_have_text("Lines are whole numbers from −999 to +999.")
+    hint = page.locator("#player-problem").bounding_box()
     assert hint["y"] + hint["height"] < page.locator("#player-next").bounding_box()["y"] < 740
     expect(page.locator("#player-total")).to_have_text("–")
     page.wait_for_timeout(400)
     expect(page.locator("#player-next")).to_be_disabled()
     page.click('[aria-label="Raise the line"]')
-    expect(page.locator("#player-hint")).to_be_hidden()
+    expect(page.locator("#player-problem")).to_be_hidden()
     expect(page.locator("#player-next")).to_be_enabled()
 
 
@@ -1169,6 +1169,8 @@ def test_mixed_cup_reads_the_photo_saved_at_the_swap(page, base_url, db, screens
     _title(page, "Alice")
     assert _picked(page, 0) == "Toad"
     assert page.locator('[data-console="1"] .finish-pick').count() == 0
+    # Half filled on arrival is normal, not a problem to cover the page with.
+    expect(page.locator("#player-problem")).to_be_hidden()
     # The server holds the photo, so no image goes back up.
     assert bodies == [{"cup_id": cup_id, "block": 1}]
     page.fill("#finish-score-1", "21")
