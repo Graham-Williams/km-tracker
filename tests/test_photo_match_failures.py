@@ -379,17 +379,18 @@ def test_only_the_newest_rows_keep_their_image(client, api_key, monkeypatch):
     assert rows[0]["image_bytes"] == len(PHOTO_BYTES)
 
 
-def test_retention_default_is_fifty(client, api_key, monkeypatch):
-    assert app_module.PHOTO_MATCH_LOG_KEEP_IMAGES == 50
+def test_retention_default_is_fifteen(client, api_key, monkeypatch):
+    # Every DB change is snapshotted to Drive whole, so the cap stays small.
+    assert app_module.PHOTO_MATCH_LOG_KEEP_IMAGES == 15
     _players(client, [("Bob", "Toad", None)])
     cup_id = _session(client, [1])
     _fake(monkeypatch, (1, "Mario", 60, True))
     # The real route would 429 after 10; the throttle isn't under test here.
     monkeypatch.setattr(app_module, "_extract_rate_limited", lambda ip: False)
-    for _ in range(51):
+    for _ in range(16):
         _extract(client, cup_id=cup_id)
     rows = _log_rows()
-    assert len(rows) == 51
+    assert len(rows) == 16
     assert rows[0]["image"] is None
     assert all(r["image"] is not None for r in rows[1:])
 
@@ -625,3 +626,49 @@ def test_extract_standings_fills_meta_when_the_api_fails(monkeypatch):
     assert meta["request_id"] == "req_fail"
     assert meta["status_code"] == 529
     assert "Mario Kart 8 Deluxe" in meta["prompt_text"]
+
+
+def test_script_show_compares_a_partial_half_read_against_block2(client, monkeypatch, capsys):
+    # A blockless mixed read is the SECOND console's screen, so the right answer
+    # is the second block's score, not the cup total.
+    failure_id = _seed_failure_on_completed_cup(client, monkeypatch)
+    conn = get_connection()
+    conn.execute("UPDATE photo_match_failures SET partial_half = 1")
+    conn.execute("UPDATE scores SET block1_score = 50, block2_score = 11 WHERE player_id = 2")
+    conn.commit()
+    conn.close()
+    assert _script("--show", str(failure_id)) == 0
+    entry = json.loads(capsys.readouterr().out)
+    bob = next(p for p in entry["final_scores"]["players"] if p["name"] == "Bob")
+    assert entry["final_scores"]["compared_field"] == "block2_score"
+    assert bob["final"] == 11
+
+
+def test_script_refuses_a_missing_db(tmp_path, monkeypatch, capsys):
+    missing = tmp_path / "nope" / "km_tracker.db"
+    (tmp_path / "nope").mkdir()
+    monkeypatch.setenv("DB_PATH", str(missing))
+    assert _script() != 0
+    assert str(missing) in capsys.readouterr().err
+    assert not missing.exists()
+
+
+def test_build_closes_its_cup_connection_when_the_read_fails(monkeypatch):
+    closed = []
+
+    class BrokenConnection:
+        def execute(self, *args):
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(app_module, "get_connection", lambda: BrokenConnection())
+    context = {
+        "data": {"cup_id": 1}, "block": None, "edition": "wii", "players": [],
+        "stored_photo_id": None, "partial_half": False, "image": PHOTO_BYTES,
+        "mime_type": "image/jpeg",
+    }
+    with pytest.raises(sqlite3.OperationalError):
+        app_module._build_photo_match_failure(context, {}, "unmatched")
+    assert closed == [True]

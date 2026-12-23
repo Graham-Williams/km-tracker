@@ -26,7 +26,7 @@ sys.path.insert(0, ROOT)
 
 from dotenv import load_dotenv  # noqa: E402
 
-from db import get_connection  # noqa: E402
+from db import get_connection, get_db_path  # noqa: E402
 
 JSON_COLUMNS = (
     "players_json", "raw_rows_json", "matched_json", "ambiguous_json",
@@ -74,13 +74,20 @@ def list_failures(conn, limit):
 def final_scores(conn, row, players):
     """The cup's recorded scores for the players in this entry — the right
     answer to compare against what the matcher guessed. For a block request the
-    relevant number is that block's score; otherwise the cup total."""
+    relevant number is that block's score; for a partial_half read (a blockless
+    mixed-cup photo, which shows the SECOND console's screen) it is block 2's;
+    otherwise the cup total."""
     if row["cup_id"] is None:
         return None
     cup = conn.execute(
         "SELECT status, deleted_at FROM cups WHERE id = ?", (row["cup_id"],)
     ).fetchone()
-    field = f"block{row['block']}_score" if row["block"] in (1, 2) else "score"
+    if row["block"] in (1, 2):
+        field = f"block{row['block']}_score"
+    elif row["partial_half"]:
+        field = "block2_score"
+    else:
+        field = "score"
     matched = _loads(row["matched_json"]) or {}
     out = {
         "cup_status": cup["status"] if cup else None,
@@ -160,7 +167,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     load_dotenv(os.path.join(ROOT, ".env"))
-    conn = get_connection()
+    db_path = get_db_path()
+    if not os.path.exists(db_path):
+        # get_connection would silently create an empty DB here.
+        print(f"No database at {db_path} (set DB_PATH).", file=sys.stderr)
+        return 2
+    conn = get_connection(db_path)
     try:
         if args.show is not None:
             return show_failure(conn, args.show)

@@ -4003,7 +4003,7 @@ def _extract_rate_limited(ip):
 # The photo rides along, but the whole DB is snapshotted to Drive every few
 # minutes, so only the newest PHOTO_MATCH_LOG_KEEP_IMAGES rows keep their
 # image; older rows keep its sha256 and size.
-PHOTO_MATCH_LOG_KEEP_IMAGES = 50
+PHOTO_MATCH_LOG_KEEP_IMAGES = 15
 
 _PHOTO_MATCH_LOG_COLUMNS = (
     "created_at", "outcome", "request_kind", "cup_id", "block", "photo_source",
@@ -4053,10 +4053,12 @@ def _build_photo_match_failure(
     if cup_id is not None:
         cup_id = parse_int_field(cup_id)  # already validated by the route
         conn = get_connection()
-        cup = conn.execute(
-            "SELECT game_edition, first_edition FROM cups WHERE id = ?", (cup_id,)
-        ).fetchone()
-        conn.close()
+        try:
+            cup = conn.execute(
+                "SELECT game_edition, first_edition FROM cups WHERE id = ?", (cup_id,)
+            ).fetchone()
+        finally:
+            conn.close()
     char_field = default_character_field(edition)
     players = [
         {

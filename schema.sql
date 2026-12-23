@@ -112,14 +112,14 @@ CREATE TABLE IF NOT EXISTS photo_match_failures (
     players_json TEXT NOT NULL,     -- [{player_id, name, default_character_wii, default_character_switch, character_used}]
     raw_rows_json TEXT,             -- [{position, character, points, is_highlighted}] as the model returned them
     any_highlighted BOOLEAN,
-    matched_json TEXT,              -- {player_id: {points, row_index, position, character, is_highlighted, reason}} BEFORE partial_half suppression
+    matched_json TEXT,              -- {player_id: {name, character, points, row_index, position, is_highlighted, reason}} BEFORE partial_half suppression
     ambiguous_json TEXT,            -- [{player_id, name, character, reason}] BEFORE suppression
     unmatched_json TEXT,            -- [{player_id, name, character, reason}] BEFORE suppression
     response_json TEXT,             -- the JSON body actually returned to the browser
     model TEXT,
     prompt_text TEXT,               -- the exact prompt sent with the photo
     response_id TEXT,               -- Anthropic message id
-    request_id TEXT,                -- Anthropic request id (API errors)
+    request_id TEXT,                -- Anthropic request id (success or API error)
     stop_reason TEXT,
     input_tokens INTEGER,
     output_tokens INTEGER,
