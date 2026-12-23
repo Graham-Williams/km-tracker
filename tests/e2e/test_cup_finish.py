@@ -519,16 +519,18 @@ def test_a_double_tap_never_confirms_the_next_step(page, base_url, db, screens):
     cup_id = _cup(db, TRIO)
     _open(page, base_url, cup_id)
     _snap(page)
-    double = "document.getElementById('player-next').click(), document.getElementById('player-next').click()"
+    double = """second => new Promise(done => {
+        document.getElementById('player-next').click();
+        setTimeout(() => { document.getElementById(second).click(); done(); }, 150);
+    })"""
     for name, following in (("Alice", "Bob"), ("Bob", "Carol")):
         _title(page, name)
         expect(page.locator("#player-next")).to_be_enabled()
-        page.evaluate(double)
+        page.evaluate(double, "player-next")
         _title(page, following)
     # The last one lands where Save will be.
     expect(page.locator("#player-next")).to_be_enabled()
-    page.evaluate("document.getElementById('player-next').click(), "
-                  "document.getElementById('save-cup-btn').click()")
+    page.evaluate(double, "save-cup-btn")
     page.wait_for_timeout(300)
     _title(page, "Look right?")
     assert _query(db, "SELECT status FROM cups WHERE id = ?", cup_id)[0]["status"] == "in_progress"
