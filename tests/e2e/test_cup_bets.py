@@ -4,9 +4,10 @@ and boxes behave on a phone."""
 
 import pytest
 
+from tests.e2e.finish import save_cup, type_scores
 from tests.e2e.test_phone_layout import (
-    BREAKABLE_ROSTER,
     LONG_BETS,
+    ROSTER,
     WIDE_FONT_CSS,
     _assert_fits,
     _assert_text_controls_at_least_16px,
@@ -81,17 +82,15 @@ def test_bets_follow_the_cup_from_start_to_history(page, base_url):
 
     _play_to_completion(page)
 
-    # Completion: prefilled and editable.
+    # Completion: prefilled and editable, under the review step's details.
+    type_scores(page, 100, 80)
+    page.click("#finish-details summary")
     box = page.locator("#cup-bets")
     assert box.input_value() == BETS
     box.fill(BETS + "\nAlice did it")
-    scores = page.locator('input[name="scores[]"]')
-    scores.nth(0).fill("100")
-    scores.nth(1).fill("80")
-    page.locator('#cup-form button[type="submit"]').click()
+    save_cup(page)
 
     # History: its own labelled line, separate from notes.
-    page.wait_for_url("**/cups")
     line = page.locator(".cup-bets-meta")
     assert line.count() == 1
     assert line.inner_text() == "Bets: " + BETS + "\nAlice did it"
@@ -171,22 +170,20 @@ def test_bets_page_fits_with_big_buttons(page, base_url, _server, width):
         assert not b["clipped"], b
 
 
-# Not 320px: with the wide font, the pure-cup completion page's photo buttons
-# already overflow there, with or without bets (a separate, existing gap).
-@pytest.mark.parametrize("width", [360, 390])
+@pytest.mark.parametrize("width", [320, 360, 390])
 def test_bets_box_on_the_completion_page_fits_a_phone(page, base_url, _server, width):
-    """The completion page is prefilled with the cup's long bets. (Seeded with
-    BREAKABLE_ROSTER: a single-word 30-character name is a known, separate
-    overflow on the pure-cup completion page, see test_phone_layout.)"""
-    path = _session_page("mk8dx", 4, complete=True, roster=BREAKABLE_ROSTER)(
-        _server["db_path"]
-    )
+    """The review step is prefilled with the cup's long bets."""
+    path = _session_page("mk8dx", 4, complete=True)(_server["db_path"])
     page.set_viewport_size({"width": width, "height": 844})
     page.goto(f"{base_url}{path}")
     page.add_style_tag(content=WIDE_FONT_CSS)
+    type_scores(page, *[50] * len(ROSTER))
+    _assert_fits(page, "review step")
+    page.click("#finish-details summary")
     _visible_bets_box(page)
     assert page.locator("#cup-bets").input_value() == LONG_BETS
-    _assert_fits(page, "completion page with long bets")
+    _assert_text_controls_at_least_16px(page)
+    _assert_fits(page, "review step with long bets")
 
 
 @pytest.mark.parametrize("width", [320, 390, 1280])

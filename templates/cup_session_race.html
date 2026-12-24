@@ -343,8 +343,7 @@
              {% if block1_photo_saved %}src="{{ url_for('cup_block_photo', cup_id=cup.id, block=1) }}"{% endif %}
              style="max-width:160px; border-radius: var(--radius-sm); margin-top: var(--space-2);{% if not block1_photo_saved %} display:none;{% endif %}">
         <p class="photo-attach-status {% if block1_photo_saved %}is-success{% endif %}" {% if not block1_photo_saved %}hidden{% endif %}>{% if block1_photo_saved %}{{ finishing_console_label }} photo saved ✓ — replace it any time{% endif %}</p>
-        <p class="muted"><span class="photo-extract-spinner" hidden aria-hidden="true"></span><span class="photo-status"></span></p>
-        <p class="muted photo-notes"></p>
+        <span class="photo-extract-spinner" hidden aria-hidden="true"></span>
     </div>
     {% endif %}
 
@@ -1171,15 +1170,12 @@
 
         {% if show_block_photo_button %}
         // --- Mixed cups: capture the first console's results photo ---------
-        // Attach-only here (extractUrl: null): there are no score inputs on
-        // this page. The photo is stored against block 1 and read for scores
-        // later, on the completion page, where the fields it would fill exist.
+        // Stored against block 1 and read for scores later, on the completion
+        // page.
         initBlockPhoto({
             block: 1,
-            cupId: CUP_ID,
             label: {{ finishing_console_label|tojson }},
-            uploadUrl: "{{ url_for('upload_cup_block_photo', cup_id=cup.id, block=1) }}",
-            extractUrl: null
+            uploadUrl: "{{ url_for('upload_cup_block_photo', cup_id=cup.id, block=1) }}"
         });
         {% endif %}
 

@@ -17,7 +17,7 @@ import pytest
 import app as appmod
 from app import MAX_RACES, RACES_PER_BLOCK, edition_for_race
 from db import get_connection
-from helpers import create_player
+from helpers import create_player, players_with_characters
 from maps import MIXED_EDITION, TRACK_SETS, courses_for, other_edition
 from test_cup_session import _create_session, _setup_players, _submit_scores
 
@@ -1088,18 +1088,7 @@ def _fake_standings(*rows):
 
 
 def _setup_character_players(client):
-    for name, wii_char, switch_char in [
-        ("Alice", "Funky Kong", "Yoshi"),
-        ("Bob", "Yoshi", "Mario"),
-    ]:
-        client.post(
-            "/players",
-            data={
-                "name": name,
-                "default_character_wii": wii_char,
-                "default_character_switch": switch_char,
-            },
-        )
+    players_with_characters(client, [("Alice", "Funky Kong", "Yoshi"), ("Bob", "Yoshi", "Mario")])
 
 
 def _post_photo(client, cup_id):
@@ -1159,30 +1148,21 @@ def test_pure_cup_extract_still_autofills(client, monkeypatch):
     assert len(data["raw_rows"]) == 2
 
 
-def test_mixed_complete_page_warns_inside_the_photo_panel(
-    client, monkeypatch
-):
+def test_mixed_complete_page_says_each_scoreboard_started_from_zero(client, monkeypatch):
+    """The plain form (the fallback) has to say why there are two boxes; the
+    guided page shows one list per console instead."""
     _fix_flip(monkeypatch, "wii")
     _setup_players(client)
     _create_session(client, ["1", "2"], edition=MIXED_EDITION)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
-
-    # A mixed cup no longer renders the single #photo-score panel at all — it
-    # gets one panel PER CONSOLE BLOCK (see test_mixed_cup_block_photos.py).
-    assert 'id="photo-score"' not in page
-    panel = page.split('id="photo-blocks"')[1]
-    assert 'class="photo-half-warning"' in panel
-    # Names BOTH consoles: the point of the warning is that each scoreboard
-    # started from zero, so there are two screens to account for.
-    warning = panel.split('class="photo-half-warning"')[1].split("</p>")[0]
-    assert "Switch" in warning
-    assert "Wii" in warning
+    note = page.split('id="plain-scores"')[1].split("</p>")[0]
+    assert "started from zero" in note
+    assert "Switch" in note and "Wii" in note
 
 
 @pytest.mark.parametrize("edition", ["wii", "mk8dx"])
-def test_pure_complete_page_has_no_photo_half_warning(client, edition):
+def test_pure_complete_page_has_no_half_note(client, edition):
     _setup_players(client)
     _create_session(client, ["1", "2"], edition=edition)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    # Match the rendered element, not the .photo-half-warning CSS rule in <style>.
-    assert 'class="photo-half-warning"' not in page
+    assert "started from zero" not in page

@@ -12,6 +12,7 @@ the live session flow, and the edit page is what's under test here.
 import pytest
 
 from db import get_connection
+from tests.e2e.finish import type_scores
 
 MISALIGNED = "Player and score fields are misaligned."
 
@@ -197,8 +198,12 @@ def test_entered_date_is_stored_with_its_own_dst_offset(browser, base_url, _serv
     try:
         page = context.new_page()
         page.goto(url)
+        if form == "complete":
+            type_scores(page, 50)
+            page.click("#finish-details summary")
+        else:
+            page.locator('.score-row input[name="scores[]"]').first.fill("50")
         page.fill("#cup-date", entered)
-        page.locator('.score-row input[name="scores[]"]').first.fill("50")
         page.click('#cup-form button[type="submit"]')
         page.wait_for_url(f"{base_url}/cups")
     finally:

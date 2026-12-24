@@ -1011,8 +1011,7 @@ def test_complete_page_injects_the_missing_scores_prefix(client):
     _create_session(client, ["1", "2"])
     _play_four_races(client)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    assert json.dumps("Enter a score for ") in page
-    assert 'id="submit-warning"' in page
+    assert "missingPrefix: " + json.dumps("Enter a score for ") in page
 
 
 def test_submit_cup_tiebreaker_validation(client):

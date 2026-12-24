@@ -37,4 +37,15 @@
         </a>
     </li>
 </ul>
+
+<script>
+    // These cups are cancelled for good, so what the finish page kept of them
+    // can go. Here and not when Cancel is tapped: the request might fail.
+    try {
+        {{ cancelled_cup_ids|tojson }}.forEach(function (id) {
+            sessionStorage.removeItem("km-finish-" + id);
+            sessionStorage.removeItem("km-finish-" + id + "-photo");
+        });
+    } catch (e) { /* storage unavailable */ }
+</script>
 {% endblock %}

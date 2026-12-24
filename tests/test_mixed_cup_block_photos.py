@@ -22,13 +22,15 @@ synthetic byte string.
 """
 
 import base64
+import json
 
 import pytest
 
 import app as appmod
 from app import MAX_RACES, RACES_PER_BLOCK, block_edition
 from db import get_connection
-from maps import MIXED_EDITION, other_edition
+from helpers import players_with_characters
+from maps import MIXED_EDITION, edition_label, other_edition
 from test_cup_session import _create_session, _setup_players
 from test_mixed_cups import _fix_flip, _play_half
 
@@ -147,15 +149,14 @@ def test_block_edition_follows_the_coin_flip(client, monkeypatch, first_edition)
     assert block_edition(cup, 2) == appmod.race_edition(cup, RACES_PER_BLOCK + 1)
 
 
-def test_default_character_field_raises_outside_the_base_editions():
-    # The dangerous old default: anything != 'wii' silently returned the SWITCH
-    # column, so 'mixed'/None read one console's characters against the other
-    # console's screen.
-    assert appmod.default_character_field("wii") == "default_character_wii"
-    assert appmod.default_character_field("mk8dx") == "default_character_switch"
+def test_likely_characters_raises_outside_the_base_editions(client):
+    # The dangerous silent default: treating 'mixed'/None as one of the consoles
+    # would read one console's characters against the other console's screen.
+    conn = get_connection()
     for bad in (MIXED_EDITION, None, "", "switch"):
         with pytest.raises(ValueError):
-            appmod.default_character_field(bad)
+            appmod.likely_characters(conn, [1], bad)
+    conn.close()
 
 
 # =============================================================================
@@ -391,19 +392,20 @@ def test_pure_cups_store_null_blocks_even_when_blocks_are_posted(client, edition
     ]
 
 
+def _consoles(page):
+    """The scoreboards the page asks photos of, as handed to cup_finish.js."""
+    return json.loads(page.split("consoles: ")[1].split(",\n")[0])
+
+
 @pytest.mark.parametrize("edition", ["wii", "mk8dx"])
 def test_pure_completion_page_has_no_block_inputs(client, edition):
     _start_pure(client, edition)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
     assert "block1_scores[]" not in page
     assert "block2_scores[]" not in page
-    # The original single-photo panel, unchanged — including the hidden fields
-    # that carry the photo on the form.
-    assert 'id="photo-score"' in page
-    assert 'id="photo-blocks"' not in page
+    # The photo rides on the form, and there is one blockless screen to read.
     assert 'name="photo_data"' in page
-    assert "initPhotoScore(" in page
-    assert "initBlockPhoto(" not in page
+    assert _consoles(page) == [{"block": None, "label": edition_label(edition)}]
 
 
 def test_manual_cup_create_ignores_block_arrays(client):
@@ -452,34 +454,6 @@ def test_mixed_completion_page_shows_the_block_breakdown(client, monkeypatch):
     assert 'class="line-input"' not in page
 
 
-def test_mixed_row_is_marked_up_to_stack_at_phone_width(client, monkeypatch):
-    """Scores are entered on a phone at game night. Squeezed onto one line, a
-    mixed row's boxes collapsed to ~34px of usable space and a typed two-digit
-    score rendered INVISIBLE while the page scrolled sideways. The row now
-    stacks: the name owns line 1 and "A + B = Total" gets line 2. The hooks the
-    CSS hangs off (a `--mixed` modifier + a zero-height flex line-break) are
-    load-bearing, hence pinned here."""
-    _start_mixed(client, monkeypatch)
-    page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    assert 'class="score-row score-row--mixed"' in page
-    assert 'class="score-break"' in page
-    assert ".score-row--mixed { flex-wrap: wrap;" in page  # the styles themselves
-    # step="1" pairs with the client-side whole-number check: the server takes
-    # integers only, so a half-typed "2.5" must never total up as if it were 2.
-    assert page.count('step="1"') == 2 * 2  # two halves x two players
-
-
-def test_pure_cup_row_keeps_its_single_line_markup(client):
-    """Control: none of the stacking machinery leaks onto a pure cup's row."""
-    _start_pure(client, "wii")
-    page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    rows_section = page.split('id="score-rows"')[1].split('<div id="photo-score"')[0]
-    assert 'class="score-row"' in rows_section
-    assert "score-row--mixed" not in rows_section
-    assert "score-break" not in rows_section
-    assert 'step="1"' not in rows_section
-
-
 def test_mixed_completion_form_carries_no_photo_payload(client, monkeypatch):
     """Each photo POSTs on its own request. If the form ever regrew a photo
     field, two base64 photos could push the body past MAX_CONTENT_LENGTH and
@@ -488,10 +462,6 @@ def test_mixed_completion_form_carries_no_photo_payload(client, monkeypatch):
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
     assert 'name="photo_data"' not in page
     assert 'name="photo_mime"' not in page
-    assert 'id="photo-blocks"' in page
-    assert 'id="photo-block-1"' in page
-    assert 'id="photo-block-2"' in page
-    assert "initPhotoScore(" not in page
 
 
 def test_mixed_completion_ignores_a_smuggled_blockless_photo(client, monkeypatch):
@@ -568,25 +538,16 @@ def test_mixed_completion_page_replays_saved_blocks(client, monkeypatch):
     assert 'value="88"' in page
 
 
-def test_mixed_completion_panels_are_labelled_in_played_order(client, monkeypatch):
+def test_mixed_completion_consoles_come_in_played_order_with_their_saved_photos(client, monkeypatch):
     _start_mixed(client, monkeypatch, "mk8dx")
-    page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    panel1 = page.split('id="photo-block-1"')[1].split('id="photo-block-2"')[0]
-    panel2 = page.split('id="photo-block-2"')[1]
-    assert "Switch" in panel1 and "races 1–2" in panel1
-    assert "Wii" in panel2 and "races 3–4" in panel2
-
-
-def test_completed_mixed_cup_page_shows_saved_photo_state(client, monkeypatch):
-    _start_mixed(client, monkeypatch)
     _upload(client, 1, 1)
     page = client.get("/cup-session/1/complete").get_data(as_text=True)
-    panel1 = page.split('id="photo-block-1"')[1].split('id="photo-block-2"')[0]
-    panel2 = page.split('id="photo-block-2"')[1]
-    assert "photo saved ✓" in panel1
-    assert "Replace photo" in panel1
-    assert "photo saved ✓" not in panel2
-    assert "/cups/1/photo/1" in panel1
+    assert _consoles(page) == [
+        {"block": 1, "label": "Switch", "races": "races 1\u20132", "photoSaved": True,
+         "photoUrl": "/cups/1/photo/1"},
+        {"block": 2, "label": "Wii", "races": "races 3\u20134", "photoSaved": False,
+         "photoUrl": "/cups/1/photo/2"},
+    ]
 
 
 # =============================================================================
@@ -955,20 +916,11 @@ def _fake_standings(*rows):
 
 
 def _two_console_players(client):
-    """Two players whose Wii and Switch mains DIFFER — the whole point of
+    """Two players whose Wii and Switch characters DIFFER — the whole point of
     resolving one edition per photo."""
-    for name, wii_char, switch_char in [
-        ("Alice", "Baby Peach", "Daisy"),
-        ("Bob", "Funky Kong", "Mario"),
-    ]:
-        client.post(
-            "/players",
-            data={
-                "name": name,
-                "default_character_wii": wii_char,
-                "default_character_switch": switch_char,
-            },
-        )
+    players_with_characters(
+        client, [("Alice", "Baby Peach", "Daisy"), ("Bob", "Funky Kong", "Mario")]
+    )
 
 
 def _start_mixed_with_characters(client, monkeypatch, first_edition="wii"):
@@ -998,11 +950,11 @@ def test_each_block_resolves_its_own_console_edition(client, monkeypatch, first_
     assert seen["edition"] != MIXED_EDITION
 
 
-def test_a_block_photo_fills_from_that_blocks_character_column(client, monkeypatch):
-    """THE trap this feature has to defuse: Alice mains Baby Peach on Wii and
-    Daisy on Switch. On the SWITCH screen a Baby Peach CPU sits at 39 — she must
+def test_a_block_photo_fills_from_that_consoles_character(client, monkeypatch):
+    """THE trap this feature has to defuse: Alice was last Baby Peach on Wii
+    and Daisy on Switch. On the SWITCH screen a Baby Peach CPU sits at 39 — she must
     get Daisy's 38, never the CPU's 39 (and Switch rows carry no highlight, so
-    only reading the right column can save her)."""
+    only using the right console's match can save her)."""
     _start_mixed_with_characters(client, monkeypatch, "wii")  # block 2 = Switch
     fake, _seen = _fake_standings(
         (1, "Daisy", 38, False), (2, "Baby Peach", 39, False), (3, "Mario", 30, False)
@@ -1017,7 +969,7 @@ def test_a_block_photo_fills_from_that_blocks_character_column(client, monkeypat
     assert body["scores"] == {"1": 38, "2": 30}
 
 
-def test_a_block_one_photo_uses_the_wii_column(client, monkeypatch):
+def test_a_block_one_photo_uses_the_wii_character(client, monkeypatch):
     _start_mixed_with_characters(client, monkeypatch, "wii")
     fake, _seen = _fake_standings(
         (1, "Baby Peach", 45, True), (2, "Funky Kong", 41, True), (3, "Daisy", 60, False)
@@ -1069,7 +1021,7 @@ def test_a_stored_read_uses_that_blocks_own_photo(
 
     If it ever regresses, pressing "Read scores from this photo" on the block-1
     panel feeds block 2's Switch screen to an extraction told it's Wii, and
-    fills block 1 from the Wii character column — the exact CPU-character trap
+    fills block 1 from the Wii characters — the exact CPU-character trap
     this feature exists to close, with no highlight on Switch rows to veto it.
 
     Distinct bytes per block, both upload orders (so "newest of any block"

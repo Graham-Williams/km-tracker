@@ -74,10 +74,16 @@ def _reset_db(_server):
     conn.execute("DELETE FROM scores")
     conn.execute("DELETE FROM line_changes")
     conn.execute("DELETE FROM cup_photos")
+    conn.execute("DELETE FROM photo_matches")
+    conn.execute("DELETE FROM photo_match_failures")
     conn.execute("DELETE FROM cups")
     conn.execute("DELETE FROM players")
     conn.commit()
     conn.close()
+    if not os.environ.get("E2E_BASE_URL"):
+        import app
+
+        app._extract_calls.clear()  # every test shares one client IP
 
 
 @pytest.fixture(scope="session")

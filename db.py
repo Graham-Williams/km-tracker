@@ -75,8 +75,8 @@ def run_migrations(conn):
     if "bets" not in cup_columns:
         conn.execute("ALTER TABLE cups ADD COLUMN bets TEXT")
 
-    # Add per-edition default-character columns for DBs created before
-    # photo score entry. Nullable — no default character until set.
+    # Legacy, unused since photo_matches (like default_cup). Still added so an
+    # old DB ends up with the same columns as a fresh one.
     player_columns = {row["name"] for row in conn.execute("PRAGMA table_info(players)")}
     if "default_character_wii" not in player_columns:
         conn.execute("ALTER TABLE players ADD COLUMN default_character_wii TEXT")
@@ -103,11 +103,15 @@ def run_migrations(conn):
     if "block2_score" not in score_columns:
         conn.execute("ALTER TABLE scores ADD COLUMN block2_score INTEGER")
 
-    # photo_match_failures (the /extract-scores debug log) needs NO step here:
-    # it is a whole new table, and schema.sql's CREATE TABLE IF NOT EXISTS —
-    # which init_db always runs before this — creates it on an existing DB.
-    # Repeating its DDL here would only give the two copies a way to drift.
-    # When it gains a column, the ALTER goes here like the ones above.
+    # photo_match_failures (the /extract-scores read log) and photo_matches are
+    # created by schema.sql's CREATE TABLE IF NOT EXISTS, which init_db always
+    # runs before this. Repeating their DDL here would only give the two copies a
+    # way to drift; only a column added later needs a step.
+    read_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(photo_match_failures)")
+    }
+    if "typed_over_json" not in read_columns:
+        conn.execute("ALTER TABLE photo_match_failures ADD COLUMN typed_over_json TEXT")
 
 
 def init_db(db_path=None):
